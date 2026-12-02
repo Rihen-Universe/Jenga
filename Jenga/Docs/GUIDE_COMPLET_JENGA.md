@@ -1046,6 +1046,13 @@ Chaque fichier objet a un fichier sidecar `.jenga_sig` (SHA256) contenant une em
 
 Si la signature change (ex: ajout d'un `-DNOUVEAU_FLAG`), le fichier est recompilé.
 
+**L'objet et sa signature en tout ou rien** (Jenga 2.12.0, 02/12/2026). Le compilateur écrit d'abord un objet provisoire
+(`<objet>.jenga_tmp`, avec son `.d`). Jenga retire ensuite l'ancien objet, met le `.d` en place, écrit la signature
+(dans un fichier provisoire, puis renommé) et renomme seulement alors l'objet. Un objet visible a donc toujours la
+signature de sa compilation : un arrêt (le bouton « Arrêter » de NKCode, le fichier drapeau, un arrêt brutal) laisse au
+pire un objet absent, que la construction suivante recompile. Un `*.jenga_tmp` resté après un arrêt brutal est retiré
+à la compilation suivante du même fichier.
+
 ### Performances observées
 
 | Scénario | Temps initial | Temps incrémental |

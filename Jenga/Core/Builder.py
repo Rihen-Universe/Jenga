@@ -2035,15 +2035,75 @@ class Builder(abc.ABC):
             except OSError:
                 pass
 
+    # (02/12/2026, tout ou rien) Le suffixe de l'objet PROVISOIRE : il ne finit ni par .o ni par .obj, aucun outil ne le
+    # prend pour un objet (ni l'editeur de liens, ni le menage des sorties orphelines, ni un banc qui cherche « *.obj »).
+    _SUFFIXE_PROVISOIRE = ".jenga_tmp"
+
     def _CompileGuarded(self, project: Project, sourceFile: str, objectFile: str) -> ProcessResult:
         """(2.10.2) Compile() sous annulation : rien de lance si c'est deja annule, et l'objet que l'annulation
-        interrompt est retire (il serait sinon pris pour bon)."""
+        interrompt est retire (il serait sinon pris pour bon).
+
+        (02/12/2026) TOUT OU RIEN : le compilateur ecrit un objet PROVISOIRE (<objet>.jenga_tmp, et son .d) ;
+        la publication (_PublierObjet) ne montre l'objet qu'avec sa signature. Avant, le fil de travail ecrivait
+        l'objet, puis le fil principal sa signature (deux temps) : un arret entre les deux laissait un objet sans
+        signature, et un arret brutal pendant la compilation un objet a moitie ecrit a sa place definitive. La
+        signature est maintenant ecrite ici ; les deux appels du fil principal sont gardes en commentaire."""
         _Cancel.Check()
+        provisoire = objectFile + self._SUFFIXE_PROVISOIRE
+        self._RetirerSortiesPartielles(provisoire)  # le reste d'un arret brutal precedent
         try:
-            return self.Compile(project, sourceFile, objectFile)
+            result = self.Compile(project, sourceFile, provisoire)
         except _Cancel.BuildCancelled:
-            self._RetirerSortiesPartielles(objectFile)
+            # l'objet definitif n'a pas ete touche : l'ancien (s'il existe) reste avec SA signature
+            self._RetirerSortiesPartielles(provisoire)
             raise
+        except Exception:
+            self._RetirerSortiesPartielles(provisoire)
+            raise
+        if result.returnCode != 0:
+            self._RetirerSortiesPartielles(provisoire)
+            return result
+        try:
+            self._PublierObjet(project, sourceFile, objectFile, provisoire)
+        except OSError as exc:
+            self._RetirerSortiesPartielles(provisoire)
+            return self._EchecDepuisException(exc)
+        return result
+
+    def _PublierObjet(self, project: Project, sourceFile: str, objectFile: str, provisoire: str) -> None:
+        """(02/12/2026, tout ou rien) Montre l'objet compile dans `provisoire`. A CHAQUE instant, un objet visible a
+        sa place definitive a la signature de SA compilation :
+          1. l'ancien objet part (un arret ici : pas d'objet, il sera recompile) ;
+          2. le .d prend sa place ;
+          3. la signature s'ecrit (fichier provisoire, puis renommage) ;
+          4. l'objet prend sa place (renommage, atomique sur un meme volume).
+        Contre-epreuve (banc_arreter.sh) : JENGA_MUTATION=signature-apres-objet remet l'ancien ordre : l'objet d'abord,
+        puis une pause de 4 s au plus (la fenetre de l'ancien ordre, rendue visible), puis la signature SAUF si un
+        arret est venu pendant la pause (comme le fil principal d'avant, que l'annulation coupait avant d'ecrire la
+        signature) : l'objet reste sans signature et (b3) rougit."""
+        objet = Path(objectFile)
+        signature = self._ComputeCompileSignature(project, sourceFile, objectFile)
+        if os.environ.get("JENGA_MUTATION", "") == "signature-apres-objet":
+            self._GetCompileSignaturePath(objectFile).unlink(missing_ok=True)
+            os.replace(provisoire, objet)
+            dep_p = self.GetDependencyFilePath(provisoire)
+            if dep_p.exists():
+                os.replace(dep_p, self.GetDependencyFilePath(objectFile))
+            for _ in range(40):
+                if _Cancel.IsRequested():
+                    break
+                time.sleep(0.1)
+            if not _Cancel.IsRequested():
+                self._WriteCompileSignature(objectFile, signature)
+            return
+        objet.unlink(missing_ok=True)
+        dep_p = self.GetDependencyFilePath(provisoire)
+        if dep_p.exists():
+            os.replace(dep_p, self.GetDependencyFilePath(objectFile))
+        self._WriteCompileSignature(objectFile, signature)
+        if self._ReadCompileSignature(objectFile) != signature.strip():
+            raise OSError(f"signature non ecrite : {self._GetCompileSignaturePath(objectFile)}")
+        os.replace(provisoire, objet)
 
     def _GetCompileSignaturePath(self, objectFile: str) -> Path:
         """Sidecar file storing the compile signature for an object file."""
@@ -2060,12 +2120,20 @@ class Builder(abc.ABC):
 
     def _WriteCompileSignature(self, objectFile: str, signature: str) -> None:
         sig_path = self._GetCompileSignaturePath(objectFile)
+        # (02/12/2026, tout ou rien) un fichier provisoire, puis le renommage : un arret pendant l'ecriture ne laisse
+        # jamais une signature a moitie ecrite. Avant : sig_path.write_text(signature + "\n", encoding="utf-8").
+        provisoire = Path(str(sig_path) + self._SUFFIXE_PROVISOIRE)
         try:
             sig_path.parent.mkdir(parents=True, exist_ok=True)
-            sig_path.write_text(signature + "\n", encoding="utf-8")
+            provisoire.write_text(signature + "\n", encoding="utf-8")
+            os.replace(provisoire, sig_path)
         except OSError:
             # Signature sidecar is best effort; build outputs remain valid.
-            pass
+            # (02/12/2026) _PublierObjet relit la signature : sans elle, l'objet n'est pas montre.
+            try:
+                provisoire.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # Les jetons d'option qui disent COMMENT jenga a ete appele, pas comment un fichier
     # se compile (voir _ComputeCompileSignature).
@@ -2857,8 +2925,10 @@ class Builder(abc.ABC):
                 except Exception as exc:
                     result = self._EchecDepuisException(exc)
                 if result.returnCode == 0:
-                    signature = self._ComputeCompileSignature(project, str(src_path), str(obj_path))
-                    self._WriteCompileSignature(str(obj_path), signature)
+                    # (02/12/2026, tout ou rien) la signature est ecrite par _CompileGuarded (_PublierObjet), AVANT que
+                    # l'objet soit montre ; ici, apres coup, un arret entre les deux laissait un objet sans signature :
+                    # signature = self._ComputeCompileSignature(project, str(src_path), str(obj_path))
+                    # self._WriteCompileSignature(str(obj_path), signature)
                     object_files.append(str(obj_path))
                     self.state.AddProjectOutput(project.name, str(obj_path))
                     logger.LogCompile(str(src_path), result)
@@ -2897,8 +2967,9 @@ class Builder(abc.ABC):
                     try:
                         result = future.result()
                         if result.returnCode == 0:
-                            signature = self._ComputeCompileSignature(project, src_path, obj_path)
-                            self._WriteCompileSignature(obj_path, signature)
+                            # (02/12/2026, tout ou rien) ecrite par _CompileGuarded (_PublierObjet), avant l'objet :
+                            # signature = self._ComputeCompileSignature(project, src_path, obj_path)
+                            # self._WriteCompileSignature(obj_path, signature)
                             object_files.append(obj_path)
                             self.state.AddProjectOutput(project.name, obj_path)
                             logger.LogCompile(src_path, result)

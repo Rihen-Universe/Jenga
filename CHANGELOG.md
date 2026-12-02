@@ -10,6 +10,28 @@ c'est le journal ci-dessous qui les dit. Quand `x` ou `y` augmente, les nombres 
 zéro. (La règle du 08/10/2026 faisait avancer `z` d'autant de pas que de corrections ; elle a été
 abandonnée le 12/10 : un numéro qui saute de cinq inquiète sans rien apprendre.)
 
+## v2.12.0 (2026-12-02)
+
+`y` avance (décision du 02/12/2026) : l'arrêt d'une construction change de comportement, l'objet et sa
+signature s'écrivent désormais en tout ou rien. Rien ne casse l'existant : un projet se construit comme avant,
+et un objet absent après un arrêt est simplement recompilé.
+
+### Un objet et sa signature s'écrivent en tout ou rien
+
+À l'arrêt d'une construction (le bouton « Arrêter » de NKCode, le fichier drapeau, un arrêt brutal), un
+objet pouvait rester sans sa signature (`.jenga_sig`), ou à moitié écrit à sa place définitive.
+
+- **La cause** : le compilateur écrivait l'objet à sa place définitive, puis le fil principal écrivait sa
+  signature, en deux temps ; un arrêt entre les deux laissait l'objet seul.
+- **Corrigé** (`Core/Builder.py`) : le compilateur écrit un objet provisoire (`<objet>.jenga_tmp`, et son
+  `.d`) ; la publication retire l'ancien objet, met le `.d` en place, écrit la signature (fichier provisoire
+  puis renommage) et seulement alors renomme l'objet. À chaque instant, un objet visible a la signature de
+  sa compilation ; un arrêt laisse au pire un objet absent, que la construction suivante recompile.
+- **Bancs** : `tests/test_signature_compilation.py`, `tests/test_objets_orphelins.py`,
+  `correctifs/2.10.2-annulation/banc_annulation.py` (contre-épreuve `sans-nettoyage`) ; côté NKCode,
+  `banc_arreter.sh` (b3) et sa contre-épreuve `jenga:signature-apres-objet` (`JENGA_MUTATION` : l'ancien
+  ordre, la fenêtre rendue visible).
+
 ## v2.11.0 (2026-11-18)
 
 `y` avance (règle du 12/10) : le mot `prefercompiler` est une fonction nouvelle ; le reste corrige. Rien

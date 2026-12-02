@@ -161,7 +161,11 @@ tôt et par n'importe quel sous-module sans risque d'import circulaire.
 # not found ») ; `jenga workspace -i` ecrit le compilateur prefere (mot nouveau prefercompiler, lu au choix
 # de la chaine) et active Unitest quand on repond oui ; `jenga project -i` respecte « Create starter files? »
 # non. y et non z (regle du 12/10) : prefercompiler est une fonction nouvelle ; rien ne casse l'existant.
-__version__ = "2.11.0"
+# 2.12.0 (2026-12-02) : l'objet et sa signature s'ecrivent en tout ou rien. Le compilateur ecrit un objet
+# provisoire (<objet>.jenga_tmp, et son .d) ; Jenga ecrit la signature, puis renomme l'objet. Un arret (le
+# bouton « Arreter » de NKCode, le fichier drapeau, un arret brutal) laisse au pire un objet absent, que la
+# construction suivante recompile. y et non z (decision du 02/12) : le comportement de l'arret change.
+__version__ = "2.12.0"
 
 # Éditeur / entreprise. Rihen édite Jenga. Utilisé comme valeur par défaut
 # du publisher des installeurs (Manufacturer MSI, AppPublisher Inno, Maintainer
