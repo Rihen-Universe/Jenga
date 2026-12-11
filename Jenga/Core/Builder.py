@@ -2847,6 +2847,45 @@ class Builder(abc.ABC):
                         f"le projet prend le toolchain par defaut \"{courant}\". Toolchains declares : "
                         f"{', '.join(connus) if connus else '(aucun)'}")
 
+        # (11/12/2026) Les arguments vides ou faits de seuls guillemets ne vont jamais au compilateur.
+        self._RetirerArgumentsVides(project)
+
+    # (11/12/2026, kits-correctifs-1) ARGUMENT VIDE. Un apprenant a vu, au lien du projet de tests d'un
+    # espace (clang-mingw, Debug) : « clang-18: error: no such file or directory: "" ». Mesure : le clang
+    # de llvm-mingw ignore un argument vide (''), mais il prend un argument fait de SEULS guillemets
+    # ('""', "''") ou d'espaces pour un NOM DE FICHIER, a la compilation comme au lien. Un tel argument
+    # n'a de sens pour aucun compilateur ni editeur de liens : on le retire des listes du projet et du
+    # toolchain, et on le DIT (projet, liste, valeur), pour que l'auteur corrige la source.
+    # Contre-epreuve : JENGA_MUTATION=arguments-vides laisse ces arguments en place.
+    _LISTES_PROJET_ARGUMENTS = ("links", "libDirs", "ldflags", "cflags", "cxxflags", "includeDirs", "frameworks")
+    _LISTES_TOOLCHAIN_ARGUMENTS = ("cflags", "cxxflags", "ldflags")
+
+    @staticmethod
+    def _EstArgumentVide(valeur) -> bool:
+        """Vrai pour '', '  ', '""', "''", '" "' : rien qu'un compilateur puisse lire."""
+        return str(valeur).strip().strip("\"'").strip() == ""
+
+    def _RetirerArgumentsVides(self, project: Project) -> None:
+        if os.environ.get("JENGA_MUTATION", "") == "arguments-vides":
+            return
+        cibles = [(f"[{project.name}] {nom}", project, nom) for nom in self._LISTES_PROJET_ARGUMENTS]
+        tc = getattr(self, "toolchain", None)
+        if tc is not None:
+            cibles += [(f"[{project.name}] toolchain \"{getattr(tc, 'name', '?')}\" {nom}", tc, nom)
+                       for nom in self._LISTES_TOOLCHAIN_ARGUMENTS]
+        for origine, porteur, nom in cibles:
+            valeurs = getattr(porteur, nom, None)
+            if not isinstance(valeurs, list) or not valeurs:
+                continue
+            vides = [v for v in valeurs if self._EstArgumentVide(v)]
+            if not vides:
+                continue
+            setattr(porteur, nom, [v for v in valeurs if not self._EstArgumentVide(v)])
+            Reporter.Warning(
+                f"{origine} : argument vide retire ({', '.join(repr(str(v)) for v in vides)}). "
+                f"clang le prendrait pour un fichier (« no such file or directory »). "
+                f"Corrigez la ligne qui l'ajoute dans votre .jenga.")
+
     # (2.8.8) Alias de toolchain : un NOM qui designe « le clang de cet hote »,
     # quel que soit le nom sous lequel Jenga l'a enregistre. Nkentseu ecrit
     # usetoolchain("clang-native") sous ses filtres macOS/Linux ; aucun
@@ -3442,6 +3481,24 @@ class Builder(abc.ABC):
                 matched = FileSystem.ListFiles(base_dir, pattern=expanded_pattern, recursive=True, fullPath=True)
             exclude.update(matched)
         files = [f for f in files if f not in exclude]
+        # (11/12/2026, kits-correctifs-1) UN SOURCE, UNE COMPILATION. Deux motifs qui se recouvrent
+        # (« src/**.cpp » et « src/NKSL/**.cpp » dans NKSL.jenga) listaient le meme fichier deux fois : deux
+        # travaux paralleles compilaient le MEME objet, dans le MEME provisoire <objet>.jenga_tmp (tout ou rien,
+        # 02/12). Le premier publie (renomme) le provisoire, le second ne le trouve plus : « [WinError 2] The
+        # system cannot find the file specified: ...obj.jenga_tmp -> ...obj », sur une construction NEUVE
+        # seulement (un objet frais n'est pas recompile). Mesure : 7 sources de NKSL en echec, deux fois de
+        # suite, dans un arbre neuf. Le doublon s'ecarte ici par chemin normalise (casse et separateurs).
+        # Contre-epreuve : JENGA_MUTATION=sources-en-double garde les doublons.
+        if os.environ.get("JENGA_MUTATION", "") != "sources-en-double":
+            vus = set()
+            uniques = []
+            for f in files:
+                cle = os.path.normcase(os.path.normpath(os.path.abspath(f)))
+                if cle in vus:
+                    continue
+                vus.add(cle)
+                uniques.append(f)
+            files = uniques
         files.sort()
         return files
 

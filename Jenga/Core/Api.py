@@ -1518,6 +1518,15 @@ def loadkit(name: str) -> str:
             f"  Donnez son chemin (loadkit(\"D:/Kits/{name}\")), ajoutez son dossier par kitpaths(...) "
             f"ou par la variable JENGA_KITS, ou copiez-le dans {_kitUserDir()}.")
     useconfig(str(found))
+    # (11/12/2026, kits-correctifs-1) les kits charges par cet espace : l'erreur « depends on unknown
+    # project 'NKCore' » les cite (DependencyResolver), pour dire ou chercher le module.
+    if _currentWorkspace is not None:
+        charges = getattr(_currentWorkspace, "_jengaKitsCharges", None)
+        if charges is None:
+            charges = []
+            setattr(_currentWorkspace, "_jengaKitsCharges", charges)
+        if (name, str(found)) not in charges:
+            charges.append((name, str(found)))
     return str(found)
 
 

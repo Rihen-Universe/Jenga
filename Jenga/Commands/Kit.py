@@ -29,6 +29,7 @@ utilisateur final) - orthogonal, un kit s'adresse a un developpeur.
 """
 
 import argparse
+import hashlib
 import shutil
 import sys
 from datetime import datetime
@@ -103,6 +104,11 @@ class KitCommand:
                             help="Nom du kit : il donne <NOM>.jenga et use<nom>(). "
                                  "Defaut : le nom du dossier de --output, "
                                  "sinon <Workspace>Kit.")
+        # (11/12/2026, kits-correctifs-1) La VERSION du kit (« 1.1.0 ») : ecrite dans <NOM>.jenga (KIT_VERSION,
+        # dite au chargement) et dans KIT.txt. Un kit corrige se reconnait a son numero, pas a sa date.
+        parser.add_argument("--kit-version", default="", metavar="VERSION",
+                            help="Version du kit (ex. 1.1.0) : ecrite dans <NOM>.jenga et KIT.txt, "
+                                 "et dite par Jenga au chargement du kit.")
         parser.add_argument("--jenga-file", default="", metavar="FICHIER",
                             help="Fichier .jenga du workspace (defaut : detecte).")
         parser.add_argument("--build", "-b", action="store_true",
@@ -311,10 +317,11 @@ class KitCommand:
 
         config_file = kit_root / f"{kit_name}.jenga"
         KitCommand._WriteKitConfig(config_file, kit_name, workspace,
-                                   modules, link_order, libs, syslibs, extdirs, stdlibs, familles)
+                                   modules, link_order, libs, syslibs, extdirs, stdlibs, familles,
+                                   version=parsed.kit_version, kit_root=kit_root)
         KitCommand._WriteManifest(kit_root / "KIT.txt", kit_name, workspace,
                                   modules, link_order, libs, syslibs, extdirs,
-                                  header_count, stdlibs)
+                                  header_count, stdlibs, version=parsed.kit_version)
 
         # ---- resume ---------------------------------------------------
         print()
@@ -950,7 +957,8 @@ class KitCommand:
                         syslibs: Dict[Tuple[str, str], List[str]],
                         extdirs: Dict[Tuple[str, str], List[str]],
                         stdlibs: Optional[Dict[Tuple[str, str], str]] = None,
-                        familles: Optional[Dict[str, str]] = None) -> None:
+                        familles: Optional[Dict[str, str]] = None,
+                        version: str = "", kit_root: Optional[Path] = None) -> None:
         """Ecrit le .jenga que le workspace consommateur charge par useconfig().
 
         Le fichier ne declare AUCUN projet : il n'a pas de sources, un projet
@@ -1011,6 +1019,22 @@ class KitCommand:
         add(f'KIT_WORKSPACE = "{workspace.name}"')
         add(f'KIT_BUILT = "{stamp}"')
         add(f'KIT_JENGA = "{__version__}"')
+        # (11/12/2026, kits-correctifs-1) le numero du kit, dit au chargement : un apprenant (et son
+        # formateur) sait quel kit il a, et ou Jenga l'a trouve.
+        add(f'KIT_VERSION = "{version}"')
+        # Une seule fois par processus et par kit : `jenga build` lit parfois le .jenga deux fois (useconfig),
+        # et deux lignes identiques font croire a un kit charge deux fois.
+        add("def _kit_annoncer():")
+        add("    try:")
+        add("        from Jenga.Core import Api as _api")
+        add("        _dits = _api.__dict__.setdefault('_jengaKitsAnnonces', set())")
+        add("    except Exception:")
+        add("        _dits = set()")
+        add("    if KIT_ROOT in _dits:")
+        add("        return")
+        add("    _dits.add(KIT_ROOT)")
+        add('    print("[kit %s %s] charge depuis %s" % (KIT_NAME, KIT_VERSION or "(sans version)", KIT_ROOT), flush=True)')
+        add("_kit_annoncer()")
         add("")
         add("# Modules du kit, dans l'ORDRE DE LIEN (dependants d'abord).")
         add("KIT_MODULES = [")
@@ -1060,6 +1084,77 @@ class KitCommand:
         add("}")
         add("")
         add("")
+        # (11/12/2026, kits-correctifs-1) UN MODULE, UNE ORIGINE. Deux kits peuvent porter le meme module
+        # (R3D et NKXR portent tous deux NKCore..NKWindow). Charges ensemble dans un projet, ils lui donnaient
+        # DEUX archives NKCore, peut-etre de deux constructions : un editeur de liens en prend une, sans rien
+        # dire, et des en-tetes d'une version se lient aux objets de l'autre. L'empreinte (sha256) de chaque
+        # archive est ecrite ici : a l'usage, un module deja fourni par un autre kit est SAUTE si les archives
+        # sont identiques (meme construction), REFUSE sinon, avec un message qui dit quoi faire.
+        empreintes: Dict[Tuple[str, str], Dict[str, str]] = {}
+        if kit_root is not None:
+            for (config, os_name) in sorted(libs):
+                dossier = Path(kit_root) / "lib" / f"{config}-{os_name}"
+                table: Dict[str, str] = {}
+                for name, fichier in sorted(libs[(config, os_name)].items()):
+                    chemin = dossier / fichier
+                    if chemin.is_file():
+                        table[name] = hashlib.sha256(chemin.read_bytes()).hexdigest()[:24]
+                empreintes[(config, os_name)] = table
+        add("# Empreinte (sha256, 24 premiers chiffres) de chaque archive, par cible : deux kits qui")
+        add("# portent le meme module ne se melangent que si leurs archives sont identiques.")
+        add("KIT_EMPREINTES = {")
+        for (config, os_name), table in sorted(empreintes.items()):
+            add(f'    ("{config}", "{os_name}"): {table!r},')
+        add("}")
+        add("")
+        add("")
+        add("def _kit_origines():")
+        add('    """Les modules deja fournis par un kit au projet courant : {module: (kit, version, empreintes)}."""')
+        add("    try:")
+        add("        from Jenga.Core import Api as _api")
+        add("        _p = getattr(_api, \"_currentProject\", None)")
+        add("        if _p is None:")
+        add("            return None")
+        add("        _r = getattr(_p, \"_jengaKitsOrigines\", None)")
+        add("        if _r is None:")
+        add("            _r = {}")
+        add("            setattr(_p, \"_jengaKitsOrigines\", _r)")
+        add("        return _r")
+        add("    except Exception:")
+        add("        return None")
+        add("")
+        add("")
+        add("def _kit_empreintes_de(module):")
+        add("    return {_cible: _t[module] for _cible, _t in KIT_EMPREINTES.items() if module in _t}")
+        add("")
+        add("")
+        add("def _kit_deja_fournis(selection):")
+        add('    """Les modules de la selection qu\'un AUTRE kit a deja donnes a ce projet, avec les MEMES archives.')
+        add("    Des archives differentes pour un meme module : refus, avec la marche a suivre.\"\"\"")
+        add("    _origines = _kit_origines()")
+        add("    if _origines is None:")
+        add("        return set()")
+        add("    _deja = set()")
+        add("    for _m in selection:")
+        add("        _o = _origines.get(_m)")
+        add("        if _o is None:")
+        add("            continue")
+        add("        _a, _b = _o[2], _kit_empreintes_de(_m)")
+        add("        _communes = [c for c in _a if c in _b]")
+        add("        if _communes and all(_a[c] == _b[c] for c in _communes):")
+        add("            _deja.add(_m)")
+        add("            continue")
+        add("        raise ValueError(")
+        add('            "Le module %s vient de deux constructions differentes : kit %s %s et kit %s %s. "')
+        add('            "Chargez des kits de la MEME livraison (meme numero de version), ou un seul kit qui "')
+        add('            "contient tout ce qu\'il vous faut (le kit R3D contient NKXR depuis sa version 1.1.0)."')
+        add('            % (_m, _o[0], _o[1] or "(sans version)", KIT_NAME, KIT_VERSION or "(sans version)"))')
+        add("    for _m in selection:")
+        add("        if _m not in _deja:")
+        add("            _origines[_m] = (KIT_NAME, KIT_VERSION, _kit_empreintes_de(_m))")
+        add("    return _deja")
+        add("")
+        add("")
         add("def _kit_selection(modules=None):")
         add('    """Les modules demandes plus leurs dependances, en ordre de lien."""')
         add("    if not modules:")
@@ -1087,6 +1182,8 @@ class KitCommand:
         add("    extra_includes : dossiers d'inclusion propres au projet.")
         add('    """')
         add("    selection = _kit_selection(modules)")
+        add("    # un module deja donne a ce projet par un autre kit, avec les memes archives, n'est pas lie deux fois")
+        add("    _deja = _kit_deja_fournis(selection)")
         add("")
         add("    includes = [KIT_ROOT + \"/include\"]")
         add("    for extra in (extra_includes or []):")
@@ -1142,6 +1239,8 @@ class KitCommand:
                 add(f'        libdirs([KIT_ROOT + "/lib/{config}-{os_name}"])')
             add("        _archives = []")
             add("        for _m in selection:")
+            add("            if _m in _deja:")
+            add("                continue")
             add("            _f = {")
             for name in ordered:
                 add(f'                "{name}": "{files[name]}",')
@@ -1169,7 +1268,8 @@ class KitCommand:
                        syslibs: Dict[Tuple[str, str], List[str]],
                        extdirs: Dict[Tuple[str, str], List[str]],
                        header_count: int,
-                       stdlibs: Optional[Dict[Tuple[str, str], str]] = None) -> None:
+                       stdlibs: Optional[Dict[Tuple[str, str], str]] = None,
+                       version: str = "") -> None:
         """Un kit sans date ment en silence : le moteur avance, le kit non, et
         un rapport de bug ne dit plus contre quoi il a ete constate."""
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -1177,6 +1277,7 @@ class KitCommand:
             f"{kit_name} - kit Jenga",
             "=" * (len(kit_name) + 14),
             "",
+            f"version       : {version or '(non numerotee)'}",
             f"construit le  : {stamp}",
             f"workspace     : {workspace.name}",
             f"jenga         : {__version__}",

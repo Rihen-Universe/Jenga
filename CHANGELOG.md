@@ -10,6 +10,29 @@ c'est le journal ci-dessous qui les dit. Quand `x` ou `y` augmente, les nombres 
 zéro. (La règle du 08/10/2026 faisait avancer `z` d'autant de pas que de corrections ; elle a été
 abandonnée le 12/10 : un numéro qui saute de cinq inquiète sans rien apprendre.)
 
+## À venir (2.13.0 proposé : `y` avance, une fonction nouvelle ; numéro posé à l'intégration)
+
+Les kits des cours (« il y a encore des défauts sur les kits », Rodolf, 11/12/2026).
+
+- **`jenga kit --kit-version X.Y.Z`** (`Commands/Kit.py`) : le `.jenga` du kit porte `KIT_VERSION`, `KIT.txt` sa
+  ligne « version », et le chargement écrit `[kit R3D 1.1.0] charge depuis <dossier>` (une fois par processus).
+- **Un module, une origine** (`Commands/Kit.py`) : chaque kit porte l'empreinte (sha256) de ses archives. Deux kits
+  qui donnent le même module (R3D et NKXR) : archives identiques, le second le saute (lien unique) ; différentes,
+  la fonction d'usage refuse avec un message qui nomme les deux kits. Avant : NKCore lié deux fois, en silence.
+- **Argument vide** (`Core/Builder.py`) : une valeur vide ou faite de guillemets (`""`, `' '`) dans links, libDirs,
+  ldflags, cflags, cxxflags, includeDirs ou frameworks est retirée, avec un avertissement. clang 18 la prenait pour
+  un fichier (« clang-18: no such file or directory: "" ») au lien du projet de tests.
+- **Sources en double** (`Core/Builder.py`) : un fichier cité deux fois par les motifs n'est compilé qu'une fois.
+- **Module de kit dans `dependson`** (`Core/DependencyResolver.py`, `Core/Api.py`) : « unknown project 'NKCore' »
+  dit maintenant que c'est un module de kit (loadkit puis fonction d'usage) et cite les kits chargés ; la
+  dépendance inconnue jusqu'ici ignorée en silence à l'ordre de construction est signalée une fois.
+- **Ordre de construction stable** (`Core/DependencyResolver.py`) : les successeurs du tri topologique sont pris
+  dans l'ordre alphabétique, plus dans l'ordre d'un ensemble (hachage tiré au hasard par processus). Deux
+  `jenga kit` de suite écrivent maintenant le même `.jenga`. Contre-épreuve `JENGA_MUTATION=ordre-instable`.
+- **Bancs** (dossier `Tests\agents_14-10\kits_correctifs_1\` du coordinateur) : banc_sources_doublon,
+  banc_argument_vide (contre-épreuve `JENGA_MUTATION=arguments-vides`), banc_kit_doublon, banc_module_inconnu
+  (rouges avec le Jenga d'avant), banc_ordre_stable (8 graines de hachage : 1 ordre ; mutation : 8 ordres).
+
 ## v2.12.1 (2026-12-11)
 
 `z` avance : une correction. Rien ne change pour qui garde la même chaîne de compilation.

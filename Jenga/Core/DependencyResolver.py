@@ -8,6 +8,7 @@ Toutes les méthodes publiques sont en PascalCase.
 
 from typing import List, Dict, Set, Tuple, Optional, Any
 from collections import deque, defaultdict
+import os
 
 # ✅ Import absolu cohérent avec l'API utilisateur
 from Jenga.Core import Api
@@ -117,6 +118,31 @@ class DependencyResolver:
                 if not encore_utile:
                     all_projects.discard("__Unitest__")
 
+        # (11/12/2026, kits-correctifs-1) Une dependance INCONNUE etait ecartee en silence : un apprenant qui
+        # ecrivait dependson(["NKCore"]) ne recevait rien ici, puis « fichier introuvable » a la compilation
+        # (l'en-tete de NKCore), loin de la cause. On le dit, une fois par projet et par nom, avec la marche
+        # a suivre. Mesure : 0 dependance inconnue dans l'espace du moteur (203 projets), l'avertissement ne
+        # bruite donc pas les constructions normales.
+        dits = getattr(workspace, "_jengaInconnuesDites", None)
+        if dits is None:
+            dits = set()
+            try:
+                setattr(workspace, "_jengaInconnuesDites", dits)
+            except Exception:
+                pass
+        for name, proj in workspace.projects.items():
+            if name not in all_projects:
+                continue
+            for d in proj.dependsOn:
+                if d not in workspace.projects and (name, d) not in dits:
+                    dits.add((name, d))
+                    try:
+                        from ..Utils import Reporter as _Reporter
+                        _Reporter.Warning(f"Project '{name}' depends on unknown project '{d}'"
+                                          + DependencyResolver._IndiceKit(workspace, d))
+                    except Exception:
+                        pass
+
         for name, proj in workspace.projects.items():
             if name not in all_projects:
                 continue
@@ -155,7 +181,13 @@ class DependencyResolver:
         while queue:
             node = queue.popleft()
             order.append(node)
-            for neighbor in succ[node]:
+            # (11/12/2026, kits-correctifs-1) Les successeurs dans un ordre STABLE. `succ[node]` est un ensemble :
+            # son ordre suit le hachage des chaines, tire au hasard a chaque processus. Deux `jenga kit` de suite
+            # ecrivaient deux .jenga differents (NKFont deplace dans la liste des modules), tous deux valides,
+            # mais un kit doit se refaire a l'identique. Avant : `for neighbor in succ[node]:`.
+            # Contre-epreuve : JENGA_MUTATION=ordre-instable rend l'ordre d'avant.
+            suivants = succ[node] if os.environ.get("JENGA_MUTATION") == "ordre-instable" else sorted(succ[node])
+            for neighbor in suivants:
                 in_degree[neighbor] -= 1
                 if in_degree[neighbor] == 0:
                     queue.append(neighbor)
@@ -216,6 +248,18 @@ class DependencyResolver:
         return result
 
     @staticmethod
+    def _IndiceKit(workspace: Any, dep: str) -> str:
+        """(11/12/2026, kits-correctifs-1) Des apprenants : « chaque fois que j'importe un module, on me
+        repond introuvable ». Ils ecrivaient dependson(["NKCore"]) : NKCore n'est pas un projet de leur espace,
+        c'est une archive d'un kit, que la fonction d'usage du kit lie. L'erreur le dit maintenant, avec les
+        kits que l'espace a charges."""
+        charges = list(getattr(workspace, "_jengaKitsCharges", None) or [])
+        dits = ", ".join(f"{n} ({p})" for n, p in charges) if charges else "aucun (pas de loadkit)"
+        return (f". '{dep}' n'est pas un projet de cet espace. Si c'est un module d'un kit Nkentseu, ne le "
+                f"mettez pas dans dependson() : chargez le kit en tete du .jenga (loadkit(\"R3D\")) et appelez "
+                f"sa fonction d'usage dans le projet (par exemple user3d()). Kits charges : {dits}.")
+
+    @staticmethod
     def ValidateDependencies(workspace: Any) -> List[str]:
         """
         Vérifie que toutes les dépendances existent et qu'il n'y a pas de cycle.
@@ -227,7 +271,8 @@ class DependencyResolver:
         for name, proj in workspace.projects.items():
             for dep in proj.dependsOn:
                 if dep not in all_projects:
-                    errors.append(f"Project '{name}' depends on unknown project '{dep}'")
+                    errors.append(f"Project '{name}' depends on unknown project '{dep}'"
+                                  + DependencyResolver._IndiceKit(workspace, dep))
                 if dep == name:
                     errors.append(f"Project '{name}' depends on itself")
 
