@@ -165,7 +165,11 @@ tôt et par n'importe quel sous-module sans risque d'import circulaire.
 # provisoire (<objet>.jenga_tmp, et son .d) ; Jenga ecrit la signature, puis renomme l'objet. Un arret (le
 # bouton « Arreter » de NKCode, le fichier drapeau, un arret brutal) laisse au pire un objet absent, que la
 # construction suivante recompile. y et non z (decision du 02/12) : le comportement de l'arret change.
-__version__ = "2.12.0"
+# 2.12.1 (2026-12-11) : un PCH et des objets faits par une AUTRE chaine ne passent plus pour frais. Chaque
+# dossier d'objets porte un temoin (chaine.jenga_chaine : nom, compilateur, --version) ; s'il differe, le PCH et
+# les objets de ce projet sont refaits. `clean --project X` dit les dependances qu'il ne nettoie pas.
+# z (correction) : rien ne change pour qui garde la meme chaine.
+__version__ = "2.12.1"
 
 # Éditeur / entreprise. Rihen édite Jenga. Utilisé comme valeur par défaut
 # du publisher des installeurs (Manufacturer MSI, AppPublisher Inno, Maintainer

@@ -275,4 +275,18 @@ class CleanCommand:
                             except:
                                 pass
 
+        # (11/12/2026) `--project X` ne nettoie que X : les dependances gardent leurs objets et leur PCH (un PCH fait
+        # par une autre chaine est, lui, refait tout seul par le temoin de chaine). On le dit au lieu de le taire.
+        if parsed.project:
+            vus, pile = [], list(getattr(workspace.projects[parsed.project], "dependsOn", []) or [])
+            while pile:
+                nom = pile.pop()
+                if nom in vus or nom not in workspace.projects:
+                    continue
+                vus.append(nom)
+                pile.extend(getattr(workspace.projects[nom], "dependsOn", []) or [])
+            if vus:
+                Colored.PrintWarning("Dependances NON nettoyees (objets et PCH conserves) : " + ", ".join(sorted(vus))
+                                     + " ; pour tout nettoyer : jenga clean sans --project")
+
         return 0

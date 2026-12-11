@@ -1897,6 +1897,99 @@ class Builder(abc.ABC):
         dep_file = self.GetDependencyFilePath(objectFile)
         return ["-MMD", "-MF", str(dep_file), "-MT", str(objectFile)]
 
+    # -----------------------------------------------------------------------
+    # Temoin de chaine (11/12/2026)
+    # -----------------------------------------------------------------------
+    # Le defaut : un meme arbre construit tour a tour avec clang-mingw, msys2-gcc, msys2-clang, host-clang
+    # dans le MEME dossier d'objets. Le PCH d'une chaine est illisible par une autre (« PCH file uses an older
+    # format that is no longer supported ») ; PchIsFresh ne comparait que des dates. Chaque dossier d'objets
+    # porte donc un temoin (nom de la chaine, chemin du compilateur, identite = sortie de --version, a defaut
+    # taille et date de l'exe) ; s'il differe de la chaine courante, le PCH ET les objets de CE projet sont purges.
+    _NOM_TEMOIN_CHAINE = "chaine.jenga_chaine"
+    _SUFFIXES_PRODUITS_CHAINE = (".o", ".obj", ".d", ".jenga_sig", ".jenga_tmp", ".pch", ".gch", ".pcm", ".ifc", ".bmi")
+    _identites_chaine: Dict[str, str] = {}
+
+    def _IdentiteCompilateur(self, exe: str) -> str:
+        """Identite du compilateur : sortie de `--version` (cachee par chemin), sinon taille et date de l'exe.
+        JENGA_CHAINE_IDENTITE (banc) injecte une fausse identite."""
+        faux = os.environ.get("JENGA_CHAINE_IDENTITE", "")
+        if faux:
+            return faux
+        if not exe:
+            return ""
+        if exe in Builder._identites_chaine:
+            return Builder._identites_chaine[exe]
+        ident = ""
+        try:
+            import subprocess
+            drapeaux = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30,
+                               creationflags=drapeaux, errors="ignore")
+            ident = ((r.stdout or "") + (r.stderr or "")).strip() if r.returncode == 0 else ""
+        except Exception:  # noqa: BLE001
+            ident = ""
+        if not ident:
+            try:
+                st = Path(exe).stat()
+                ident = f"exe:{st.st_size}:{int(st.st_mtime)}"
+            except OSError:
+                ident = ""
+        Builder._identites_chaine[exe] = ident
+        return ident
+
+    def _TemoinChaineCourant(self) -> Dict[str, str]:
+        exe = str(getattr(self.toolchain, "cxxPath", "") or getattr(self.toolchain, "ccPath", "") or "")
+        return {"name": str(getattr(self.toolchain, "name", "") or ""), "compiler": exe,
+                "identity": self._IdentiteCompilateur(exe)}
+
+    def _VerifierTemoinChaine(self, project: Project, objDir: Path) -> bool:
+        """Purge le PCH et les objets de `project` si le temoin du dossier differe de la chaine courante, puis
+        ecrit le temoin. Retourne True si une purge a eu lieu. Les autres projets ne sont pas touches.
+        Sans temoin (dossier d'avant ce correctif) : seul le PCH est purge (les objets ont une signature qui
+        porte deja le nom et les chemins de la chaine), pour ne pas tout recompiler a la mise a jour.
+        Contre-epreuve : JENGA_MUTATION=chaine-ignoree desactive le temoin."""
+        if os.environ.get("JENGA_MUTATION", "") == "chaine-ignoree":
+            return False
+        try:
+            courant = self._TemoinChaineCourant()
+            fichier = Path(objDir) / self._NOM_TEMOIN_CHAINE
+            ancien = None
+            if fichier.exists():
+                try:
+                    ancien = json.loads(fichier.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    ancien = {}
+            if ancien == courant:
+                return False
+            purge = False
+            if ancien is None:
+                pch_seul = True
+            else:
+                pch_seul = False
+            for f in Path(objDir).rglob("*"):
+                if not f.is_file():
+                    continue
+                nom = f.name
+                if nom.endswith(self._SUFFIXES_PRODUITS_CHAINE) or ".pch" in nom or ".gch" in nom:
+                    est_pch = (".pch" in nom) or (".gch" in nom)
+                    if pch_seul and not est_pch:
+                        continue
+                    try:
+                        f.unlink()
+                        purge = True
+                    except OSError:
+                        pass
+            if purge:
+                Colored.PrintWarning(f"[chaine] {project.name}: le dossier d'objets venait d'une autre chaine "
+                                     f"({(ancien or {}).get('name', 'inconnue')} -> {courant['name']}) : "
+                                     f"{'PCH' if pch_seul else 'PCH et objets'} refaits")
+            tmp = Path(str(fichier) + self._SUFFIXE_PROVISOIRE)
+            tmp.write_text(json.dumps(courant, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, fichier)
+            return purge
+        except Exception:  # noqa: BLE001
+            return False  # le temoin est une garde : ne jamais faire echouer la construction
+
     def PchIsFresh(self, project: Project, pchFile: Path, entrees: List[Path]) -> bool:
         """Le PCH est-il encore valable ?
 
@@ -2843,6 +2936,8 @@ class Builder(abc.ABC):
                                         targetArch=self.targetArch.value if self.targetArch else "")
             logger.PrintResultBox(False)
             return False
+        # (11/12/2026) Le temoin de chaine : un dossier d'objets fait par une AUTRE chaine est purge (PCH et objets)
+        self._VerifierTemoinChaine(project, obj_dir)
         try:
             pch_ok = self.PreparePCH(project, obj_dir)
         except _Cancel.BuildCancelled:

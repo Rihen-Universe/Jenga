@@ -10,6 +10,25 @@ c'est le journal ci-dessous qui les dit. Quand `x` ou `y` augmente, les nombres 
 zéro. (La règle du 08/10/2026 faisait avancer `z` d'autant de pas que de corrections ; elle a été
 abandonnée le 12/10 : un numéro qui saute de cinq inquiète sans rien apprendre.)
 
+## v2.12.1 (2026-12-11)
+
+`z` avance : une correction. Rien ne change pour qui garde la même chaîne de compilation.
+
+### Un PCH fait par une autre chaîne ne passe plus pour frais
+
+Construire le même arbre avec clang-mingw, puis msys2-ucrt64-clang ou host-clang, laissait dans
+`Build/Obj/<config>/<Projet>/` l'en-tête précompilé de la chaîne précédente : il était jugé frais (seules les
+dates comptaient), et le compilateur suivant rejetait chaque source (« PCH file ... uses an older format that is
+no longer supported », 0 projet construit sur 22).
+
+- **Corrigé** (`Core/Builder.py`) : chaque dossier d'objets porte un témoin `chaine.jenga_chaine` (nom de la
+  chaîne, chemin du compilateur, sortie de `--version`, à défaut taille et date de l'exécutable). S'il diffère
+  de la chaîne courante, le PCH et les objets de CE projet sont refaits, et un avertissement le dit. Un dossier
+  d'avant le correctif (sans témoin) ne voit que son PCH refait. Le chemin `objdir` ne change pas.
+- **`jenga clean --project X`** (`Commands/Clean.py`) dit les dépendances qu'il ne nettoie pas.
+- **Bancs** : `tests/test_temoin_chaine.py` (5 tests, dont de vraies chaînes msys2-ucrt64-gcc puis host-clang) ;
+  contre-épreuve `JENGA_MUTATION=chaine-ignoree` (3 tests rougissent). Suite : 366 passés, 3 ignorés, avant et après.
+
 ## v2.12.0 (2026-12-02)
 
 `y` avance (décision du 02/12/2026) : l'arrêt d'une construction change de comportement, l'objet et sa
