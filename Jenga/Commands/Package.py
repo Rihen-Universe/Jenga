@@ -368,9 +368,23 @@ class PackageCommand:
         # construction par ABI, libc++_shared.so de chaque ABI, un seul APK) ; avant, ce chemin construisait UNE ABI (celle de
         # l'hote) et empaquetait l'APK d'une seule, sans le dire.
         abis = list(getattr(project, 'androidAbis', None) or [])
+        # (13/12/2026, nkora-playstore) Plusieurs ABI et `--type aab` : UN AAB qui les porte toutes (Build() ->
+        # _BuildUniversalAPK -> BuildAAB). Avant : « A universal Android package is an APK: use a single ABI for an AAB. »
+        if len(abis) > 1 and pkg_type == 'aab':
+            builder.build_aab = True
+            if builder.Build(project.name) != 0:
+                Colored.PrintError("Build failed, cannot package.")
+                return 1
+            aab_path = builder.GetTargetDir(project) / f"{project.targetName or project.name}.aab"
+            if not aab_path.exists():
+                Colored.PrintError(f"AAB not found: {aab_path}")
+                return 1
+            shutil.copy2(aab_path, output_dir / aab_path.name)
+            Colored.PrintSuccess(f"AAB packaged ({', '.join(abis)}): {output_dir / aab_path.name}")
+            return 0
         if len(abis) > 1:
             if pkg_type != 'apk':
-                Colored.PrintError("A universal Android package is an APK: use a single ABI for an AAB.")
+                Colored.PrintError("A universal Android package is an APK or an AAB.")
                 return 1
             if builder.Build(project.name) != 0:
                 Colored.PrintError("Build failed, cannot package.")

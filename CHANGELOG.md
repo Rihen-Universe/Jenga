@@ -29,6 +29,19 @@ Les kits des cours (« il y a encore des défauts sur les kits », Rodolf, 11/12
 - **Ordre de construction stable** (`Core/DependencyResolver.py`) : les successeurs du tri topologique sont pris
   dans l'ordre alphabétique, plus dans l'ordre d'un ensemble (hachage tiré au hasard par processus). Deux
   `jenga kit` de suite écrivent maintenant le même `.jenga`. Contre-épreuve `JENGA_MUTATION=ordre-instable`.
+- **L'Android App Bundle du Google Play Store** (13/12/2026, NKORA publiable ; `Core/Builders/AndroidBundle.py`, neuf ;
+  `Core/Builders/Android.py`, `Commands/Package.py`). `jenga package --type aab` faisait un AAB inutilisable :
+  bundletool (absent du SDK) recevait un dossier au lieu d'un zip, le manifeste et les ressources en binaire au lieu du
+  protobuf, et l'AAB était signé par apksigner, que Google refuse. Désormais Jenga écrit l'AAB lui-même :
+  `aapt2 link --proto-format`, `BundleConfig.pb` qui demande l'alignement de 16 Ko, `native.pb` et `assets.pb` (sans
+  eux, Google ne voit pas les ABI), le même contenu octet pour octet que `bundletool build-bundle` 1.18.1 des mêmes
+  fichiers. Chaque `.so` 64 bits est vérifié sur 16 Ko (p_align des segments LOAD et règle RELRO de Google) : un `.so`
+  mal aligné arrête le paquet. Signature par **jarsigner** (clé de téléversement ; `androidkeystorepass("env:NOM")`
+  passe à `-storepass:env`, le mot de passe ne paraît nulle part), puis `jarsigner -verify`. Plusieurs ABI : un seul
+  AAB (avant : refus). Avertissement si targetSdk < 36 (Google Play, depuis le 31/08/2026). Le chemin de l'APK n'est
+  pas touché (l'AAB se fait dans `android-build-aab`). Banc `tests/test_android_bundle.py` (18), juge : bundletool
+  1.18.1 (validate, dump config, build-apks) et zipalign -P 16 ; contre-épreuves `JENGA_MUTATION=aab-alignement-4k`
+  (5 rouges) et `JENGA_MUTATION=aab-elf-sans-garde` (3 rouges).
 - **Bancs** (dossier `Tests\agents_14-10\kits_correctifs_1\` du coordinateur) : banc_sources_doublon,
   banc_argument_vide (contre-épreuve `JENGA_MUTATION=arguments-vides`), banc_kit_doublon, banc_module_inconnu
   (rouges avec le Jenga d'avant), banc_ordre_stable (8 graines de hachage : 1 ordre ; mutation : 8 ordres).

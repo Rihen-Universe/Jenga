@@ -1306,10 +1306,13 @@ class AndroidBuilder(Builder):
                 Reporter.Error("No native libraries found for any ABI")
                 return False
 
-            # Générer une fat APK avec toutes les ABIs
+            # (13/12/2026, nkora-playstore) Plusieurs ABI et l'AAB demande : UN AAB qui les porte toutes (base/lib/<abi>),
+            # Google Play en tire l'APK de chaque appareil. Avant : « AAB not yet supported for universal builds,
+            # falling back to APK », et un APK universel a la place de l'AAB.
             if self.build_aab:
-                Reporter.Warning("AAB not yet supported for universal builds, falling back to APK")
+                return self.BuildAAB(project, all_native_libs)
 
+            # Générer une fat APK avec toutes les ABIs
             return self._BuildUniversalAPKFile(project, all_native_libs)
         finally:
             # Restaurer l'état global du builder/workspace
@@ -2131,11 +2134,134 @@ class AndroidBuilder(Builder):
         return result.returnCode == 0
 
     # -----------------------------------------------------------------------
-    # Packaging AAB (Android App Bundle) - version complète (inchangée)
+    # Packaging AAB (Android App Bundle) pour le Google Play Store
     # -----------------------------------------------------------------------
 
-    def BuildAAB(self, project: Project, nativeLibs: List[str]) -> bool:
+    def BuildAAB(self, project: Project, nativeLibs) -> bool:
         """
+        (13/12/2026, nkora-playstore) L'Android App Bundle du Google Play Store, ECRIT PAR JENGA (AndroidBundle.py) :
+        ressources et manifeste en protobuf (`aapt2 link --proto-format`), .so verifies sur 16 Ko (refus sinon),
+        BundleConfig.pb qui demande l'alignement de 16 Ko, signature par jarsigner si androidsign(). `nativeLibs` :
+        la liste des .so de l'ABI courante, ou {abi: [.so]} (plusieurs ABI, depuis _BuildUniversalAPK).
+        Le chemin de l'APK n'est pas touche : l'AAB se fait dans son propre dossier, android-build-aab.
+        Avant : _BuildAABParBundletool (garde plus bas, avec ses trois defauts).
+        """
+        from . import AndroidBundle as AB
+        libs_par_abi: Dict[str, List[str]] = dict(nativeLibs) if isinstance(nativeLibs, dict) else {self.ndk_abi: list(nativeLibs)}
+        abis_texte = ", ".join(sorted(libs_par_abi))
+        Reporter.Info(f"Building AAB for {project.name} ({abis_texte})")
+
+        cible_sdk = project.androidTargetSdk or 33
+        if cible_sdk < AB.PLAY_MIN_TARGET_SDK:
+            Reporter.Warning(f"targetSdk {cible_sdk} : Google Play exige {AB.PLAY_MIN_TARGET_SDK} au moins pour une "
+                             f"nouvelle application ou une mise a jour (depuis le 31/08/2026) : androidtargetsdk({AB.PLAY_MIN_TARGET_SDK})")
+
+        # 1. Les .so : 16 Ko de page sur 64 bits (Google Play, applications qui visent 35+ ; refus des mises a jour au
+        #    01/02/2027). Un .so mal aligne arrete le paquet : il ne s'installerait pas sur un appareil a pages de 16 Ko.
+        mal_alignes = []
+        for abi in sorted(libs_par_abi):
+            for lib in libs_par_abi[abi]:
+                try:
+                    bon, texte = AB.JugerAlignement16K(Path(lib).read_bytes())
+                except (OSError, ValueError) as e:
+                    bon, texte = False, str(e)
+                Reporter.Info(f"  {abi}/{Path(lib).name} : {texte}{'' if bon else '  NON ALIGNE SUR 16 Ko'}")
+                if not bon:
+                    mal_alignes.append(f"{abi}/{Path(lib).name}")
+        if mal_alignes:
+            Reporter.Error("AAB refuse : bibliotheque(s) non alignee(s) sur 16 Ko : " + ", ".join(mal_alignes) +
+                           " (NDK r28+, ou -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)")
+            return False
+
+        build_dir = Path(self.GetTargetDir(project)) / "android-build-aab"
+        FileSystem.RemoveDirectory(build_dir, recursive=True, ignoreErrors=True)
+        FileSystem.MakeDirectory(build_dir)
+        nom = project.targetName or project.name
+
+        # 2. Ressources et manifeste en protobuf (le meme manifeste et les memes ressources que l'APK).
+        res_zip = build_dir / "resources.zip"
+        if not self._CompileResources(project, build_dir, res_zip):
+            return False
+        r_java_dir = build_dir / "gen"
+        FileSystem.MakeDirectory(r_java_dir)
+        apk_proto = build_dir / "resources-proto.apk"
+        if not self._LinkResourcesProto(project, res_zip, r_java_dir, build_dir, apk_proto):
+            return False
+
+        # 3. Le code Java, s'il y en a (meme chemin que BuildAPK).
+        java_files = self._CollectJavaSourceFiles(project)
+        java_libs = self._CollectJavaLibraries(project)
+        classes_dir = build_dir / "classes"
+        FileSystem.MakeDirectory(classes_dir)
+        if java_files or java_libs:
+            if not self._CompileJava(project, r_java_dir, java_files, java_libs, classes_dir):
+                return False
+            if project.androidProguard:
+                if not self._RunProguard(project, classes_dir, java_libs, build_dir):
+                    return False
+                classes_dir = build_dir / "proguard" / "classes"
+        dex_files = self._CompileDex(project, classes_dir, java_libs, build_dir)
+        if dex_files is None:
+            return False
+
+        # 4. Les donnees (androidassets), comme _AssembleApk.
+        donnees = []
+        for asset in (getattr(project, 'androidAssets', None) or []):
+            asset_path = Path(self.ResolveProjectPath(project, asset))
+            if asset_path.is_dir():
+                for f in sorted(asset_path.rglob("*")):
+                    if f.is_file():
+                        donnees.append((f, f.relative_to(asset_path).as_posix()))
+            elif asset_path.is_file():
+                donnees.append((asset_path, asset_path.name))
+
+        # 5. Le paquet.
+        aab_unsigned = build_dir / f"{nom}-unsigned.aab"
+        aab_signed = build_dir / f"{nom}.aab"
+        try:
+            AB.WriteAppBundle(aab_unsigned, apk_proto, sorted(dex_files), libs_par_abi, donnees, AB.EncodeBundleConfig())
+        except (OSError, ValueError) as e:
+            Reporter.Error(f"AAB : {e}")
+            return False
+
+        # 6. La signature (cle de TELEVERSEMENT de Play App Signing), par jarsigner.
+        if project.androidSign:
+            if not self._SignAAB(project, aab_unsigned, aab_signed):
+                return False
+        else:
+            shutil.copy2(aab_unsigned, aab_signed)
+            Reporter.Warning("AAB NON SIGNE : Google Play le refuse. androidsign(True), androidkeystore(), "
+                             "androidkeystorepass(\"env:NOM\") et androidkeyalias() avec la cle de televersement.")
+
+        final_aab = Path(self.GetTargetDir(project)) / f"{nom}.aab"
+        shutil.copy2(aab_signed, final_aab)
+        Reporter.Success(f"AAB generated: {final_aab}")
+        return True
+
+    def _LinkResourcesProto(self, project: Project, res_zip: Path, r_java_dir: Path, build_dir: Path,
+                            apk_proto: Path) -> bool:
+        """(13/12/2026) _LinkResources en protobuf (`--proto-format`), le format que lit Google Play dans un AAB."""
+        manifest = Path(self.ResolveProjectPath(project, "AndroidManifest.xml"))
+        if not manifest.exists():
+            manifest = self._GenerateManifest(project, build_dir)
+        cmd = [
+            str(self.aapt2), "link", "--proto-format",
+            "-I", str(self.platform_jar),
+            "--manifest", str(manifest),
+            "--java", str(r_java_dir),
+            "-o", str(apk_proto)
+        ]
+        if res_zip.exists() and res_zip.stat().st_size > 0:
+            cmd.append(str(res_zip))
+        result = Process.ExecuteCommand(cmd, cwd=build_dir, captureOutput=True, silent=False)
+        self._lastResult = result
+        return result.returnCode == 0
+
+    def _BuildAABParBundletool(self, project: Project, nativeLibs: List[str]) -> bool:
+        """
+        (13/12/2026) L'ANCIEN BuildAAB, garde pour memoire, plus appele. Trois defauts : bundletool n'est pas dans le
+        SDK (introuvable) ; « --modules » recevait un DOSSIER (bundletool veut un zip) ; manifeste et ressources en
+        format binaire (bundletool veut le protobuf) ; et _SignAAB passait par apksigner, que Google refuse pour un AAB.
         Construit un Android App Bundle (AAB) signé.
         Nécessite bundletool et une structure de module.
         """
@@ -2278,8 +2404,56 @@ class AndroidBuilder(Builder):
 
         return True
 
+    def _JarsignerPath(self) -> Optional[Path]:
+        nom = "jarsigner.exe" if os.name == "nt" else "jarsigner"
+        if self.jdk_path and (Path(self.jdk_path) / "bin" / nom).exists():
+            return Path(self.jdk_path) / "bin" / nom
+        trouve = Process.Which("jarsigner")
+        return Path(trouve) if trouve else None
+
     def _SignAAB(self, project: Project, input_aab: Path, output_aab: Path) -> bool:
-        """Signe un AAB avec apksigner (même outil que pour APK)."""
+        """
+        (13/12/2026, nkora-playstore) Signe l'AAB avec JARSIGNER (Google : « You cannot use apksigner to sign your app
+        bundle »), avec la cle de televersement. Le mot de passe : « env:NOM » (une variable que le proprietaire de la
+        cle pose lui-meme) ou « file:chemin » ; jamais ecrit dans un journal. Puis `jarsigner -verify`.
+        Avant : _SignAABParApksigner (garde plus bas).
+        """
+        from . import AndroidBundle as AB
+        if not project.androidKeystore:
+            Reporter.Error("AAB : androidsign(True) sans androidkeystore() : quelle cle ?")
+            return False
+        if not Path(project.androidKeystore).is_file():
+            Reporter.Error(f"AAB : la cle de televersement est introuvable : {project.androidKeystore}")
+            return False
+        mot_de_passe = project.androidKeystorePass or ""
+        if not mot_de_passe:
+            Reporter.Error("AAB : androidkeystorepass() vide (jarsigner le demanderait au clavier) : "
+                           "androidkeystorepass(\"env:NOM\") et la variable NOM posee")
+            return False
+        if mot_de_passe.startswith("env:") and not os.environ.get(mot_de_passe[4:]):
+            Reporter.Error(f"AAB : la variable {mot_de_passe[4:]} (mot de passe de la cle) n'est pas posee")
+            return False
+        jarsigner = self._JarsignerPath()
+        if jarsigner is None:
+            Reporter.Error("AAB : jarsigner introuvable (il vient avec le JDK)")
+            return False
+        alias = project.androidKeyAlias or project.name
+        cmd = AB.JarsignerCommand(jarsigner, project.androidKeystore, alias, mot_de_passe, input_aab, output_aab)
+        result = Process.ExecuteCommand(cmd, captureOutput=True, silent=True)
+        self._lastResult = result
+        if result.returnCode != 0:
+            Reporter.Error("AAB : jarsigner a echoue (cle, alias ou mot de passe)")
+            return False
+        verif = Process.ExecuteCommand([str(jarsigner), "-verify", str(output_aab)], captureOutput=True, silent=True)
+        if verif.returnCode != 0 or "jar verified" not in (verif.stdout or ""):
+            Reporter.Error("AAB : la signature ne se verifie pas (jarsigner -verify)")
+            return False
+        Reporter.Info(f"AAB signe (jarsigner, alias {alias}) et verifie")
+        return True
+
+    def _SignAABParApksigner(self, project: Project, input_aab: Path, output_aab: Path) -> bool:
+        """(13/12/2026) L'ANCIEN _SignAAB, plus appele : apksigner ne signe pas un AAB pour Google Play.
+        Signe un AAB avec apksigner (même outil que pour APK)."""
         if not project.androidKeystore:
             Colored.PrintError("Keystore not specified for signing")
             return False
