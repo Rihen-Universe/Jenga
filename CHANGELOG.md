@@ -42,6 +42,18 @@ Les kits des cours (« il y a encore des défauts sur les kits », Rodolf, 11/12
   pas touché (l'AAB se fait dans `android-build-aab`). Banc `tests/test_android_bundle.py` (18), juge : bundletool
   1.18.1 (validate, dump config, build-apks) et zipalign -P 16 ; contre-épreuves `JENGA_MUTATION=aab-alignement-4k`
   (5 rouges) et `JENGA_MUTATION=aab-elf-sans-garde` (3 rouges).
+- **Les bibliothèques Android de Maven, sans Gradle** (13/12/2026, la publicité dans Unkeny ; `Core/Builders/
+  AndroidMaven.py`, neuf ; `Core/Builders/Android.py`, `Core/Builders/AndroidBundle.py`, `Core/Api.py`). Mots
+  nouveaux `androidmaven([coordonnées])`, `androidmavenrepos([url])` et `androidmetadata({nom: valeur})` : les POM
+  sont résolus avec leurs dépendances (Maven Google puis Maven Central, la version la plus haute gagne, parent, BOM
+  importé, propriétés, intervalles, portées, optionnels, exclusions) ; cache hors git (`%LOCALAPPDATA%\Jenga\maven`,
+  `JENGA_MAVEN_CACHE`), SHA-1 vérifié à chaque lecture ; les AAR donnent leurs jars, leurs ressources (couches
+  `aapt2 link -R`, une classe R par bibliothèque), leurs manifestes (fusionnés : permissions, composants, requêtes,
+  `${applicationId}`), leurs assets et leurs .so ; `LICENCES_TIERCES.txt` à côté du paquet. Le même contenu dans
+  l'APK et dans l'AAB (sous `base/root/`, `base/assets/`, `base/lib/<abi>/`, les .so des bibliothèques vérifiés sur
+  16 Ko). Sans `androidmaven`, rien ne change. Banc `tests/test_android_maven.py` (22, sur un faux Maven en
+  127.0.0.1) ; contre-épreuves `JENGA_MUTATION=maven-sans-somme`, `maven-version-basse`, `maven-sans-fusion`,
+  `maven-sans-transitif`, `maven-aab-sans-contenu`, `maven-aab-sans-lien` et `aab-elf-sans-garde`, toutes rouges.
 - **Bancs** (dossier `Tests\agents_14-10\kits_correctifs_1\` du coordinateur) : banc_sources_doublon,
   banc_argument_vide (contre-épreuve `JENGA_MUTATION=arguments-vides`), banc_kit_doublon, banc_module_inconnu
   (rouges avec le Jenga d'avant), banc_ordre_stable (8 graines de hachage : 1 ordre ; mutation : 8 ordres).

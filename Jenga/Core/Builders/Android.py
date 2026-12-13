@@ -28,6 +28,8 @@ from ..IconConverter import (
     CopyAndroidMipmapsFromDir, HasPillow,
     PLATFORM_ANDROID, FORMAT_PNG, FORMAT_JPG, FORMAT_MIPMAP_DIR,
 )
+# (13/12/2026, lot/maven-aar) les bibliothèques Android venues de Maven (androidmaven) : voir AndroidMaven.py.
+from . import AndroidMaven
 
 
 # (05/11/2026) Marque lue par les fichiers de signature : ce Jenga comprend « env:NOM » et « file:chemin » (voir _SignApk).
@@ -1459,6 +1461,9 @@ class AndroidBuilder(Builder):
                     arcname = f"lib/{abi}/{Path(lib).name}"
                     zf.write(lib, arcname)
 
+            # (13/12/2026, lot/maven-aar) ressources Java, assets et .so des bibliothèques Maven (rien sans androidmaven).
+            self._MavenDansLeZip(project, zf, list(all_native_libs.keys()))
+
             # AndroidManifest.xml (only if not already in zip from resources.apk)
             if "AndroidManifest.xml" not in zf.namelist():
                 manifest = build_dir / "AndroidManifest.xml"
@@ -1649,6 +1654,10 @@ class AndroidBuilder(Builder):
                     extracted = self._ExtractAarClassesJar(p)
                     if extracted is not None:
                         libs.append(extracted)
+        # (13/12/2026, lot/maven-aar) les jars des dépendances Maven (classes.jar et libs/ des AAR, jars simples).
+        ens = self._MavenSiPrete(project)
+        if ens is not None:
+            libs += [j for j in ens.jars if j not in libs]
         return libs
 
     def _ExtractAarClassesJar(self, aar_path: Path) -> Optional[Path]:
@@ -1713,6 +1722,10 @@ class AndroidBuilder(Builder):
             "-classpath", cp_str,
             "-source", "1.8", "-target", "1.8"  # Compatibilité Android
         ] + [str(f) for f in all_java]
+        # (13/12/2026, lot/maven-aar) le JDK 21 avertit que la source 8 est « obsolète » : avec androidmaven, cet avis
+        # (sans portée pour Android, qui veut du 8) est tu ; sans androidmaven, la commande est celle d'avant.
+        if self._MavenSiPrete(project) is not None:
+            javac_cmd.insert(1, "-Xlint:-options")
 
         result = Process.ExecuteCommand(javac_cmd, captureOutput=True, silent=False)
         self._lastResult = result
@@ -1817,6 +1830,10 @@ class AndroidBuilder(Builder):
 
         # Construire la commande d8
         d8_cmd = [str(self.d8), "--lib", str(self.platform_jar), "--output", str(dex_out)]
+        # (13/12/2026, lot/maven-aar) AdMob et ses dépendances passent les 65 536 méthodes d'un seul .dex : --min-api (21 et
+        # plus) laisse d8 écrire classes.dex, classes2.dex... (multidex natif). Seulement avec androidmaven : sinon, inchangé.
+        if self._MavenSiPrete(project) is not None:
+            d8_cmd += ["--min-api", str(max(21, int(getattr(project, "androidMinSdk", 0) or 21)))]
         # Ajouter les .jar
         for lib in java_libs:
             d8_cmd.append(str(lib))
@@ -1927,11 +1944,195 @@ class AndroidBuilder(Builder):
         self._lastResult = result
         return result.returnCode == 0
 
+    # -----------------------------------------------------------------------
+    # (13/12/2026, lot/maven-aar) LES BIBLIOTHÈQUES MAVEN (androidmaven)
+    # Ordre d'appel dans BuildAPK et _BuildUniversalAPKFile : _LinkResources (prépare : résout, télécharge, extrait,
+    # fusionne les manifestes, couches de ressources) -> _CollectJavaLibraries (jars) -> _CompileJava -> _CompileDex
+    # (--min-api) -> assemblage (_MavenDansLeZip). Sans androidmaven, chacun de ces crochets ne fait rien.
+    # -----------------------------------------------------------------------
+    def _MavenPreparer(self, project: Project):
+        """(ok, ensemble) : (True, None) sans androidmaven ; (False, None) sur une erreur (déjà dite)."""
+        coords = list(getattr(project, "androidMaven", None) or [])
+        if not coords:
+            return True, None
+        memo = self.__dict__.setdefault("_mavenEnsembles", {})
+        cle = (project.name, tuple(coords))
+        if cle in memo:
+            return True, memo[cle]
+        depots_env = os.environ.get("JENGA_MAVEN_DEPOTS", "").strip()
+        if depots_env:
+            depots = [d.strip() for d in depots_env.split(";") if d.strip()]
+        else:
+            depots = list(getattr(project, "androidMavenRepos", None) or []) or None
+        try:
+            ens = AndroidMaven.Preparer(coords, depots, journal=Reporter.Info)
+        except AndroidMaven.ErreurMaven as e:
+            Colored.PrintError(f"[Android:maven] {e}")
+            return False, None
+        Reporter.Info(f"[Android:maven] {len(ens.artefacts)} artefacts ({len(ens.bibliotheques)} AAR, "
+                      f"{len(ens.jars)} jars) pour {', '.join(coords)}")
+        memo[cle] = ens
+        return True, ens
+
+    def _MavenSiPrete(self, project: Project):
+        """L'ensemble déjà préparé par _MavenPourLien (appelé avant toute compilation Java), ou None."""
+        coords = list(getattr(project, "androidMaven", None) or [])
+        if not coords:
+            return None
+        return self.__dict__.get("_mavenEnsembles", {}).get((project.name, tuple(coords)))
+
+    def _MavenPourLien(self, project: Project, build_dir: Path, manifest: Path):
+        """(ok, arguments aapt2 link en plus, manifeste à lier). Fusionne les manifestes des AAR, compile leurs
+        ressources (une archive par AAR, passées en couches -R, dépendances d'abord : une bibliothèque recouvre ce dont
+        elle dépend), demande une classe R par paquet de bibliothèque (--extra-packages) et écrit LICENCES_TIERCES.txt."""
+        ok, ens = self._MavenPreparer(project)
+        if not ok:
+            return False, [], manifest
+        if ens is None:
+            return True, [], manifest
+        app_id = project.androidApplicationId or f"com.{project.name}.app"
+        fusionne = build_dir / "AndroidManifest.fusionne.xml"
+        libs = [(b.nom, b.manifeste) for b in ens.bibliotheques if b.manifeste is not None]
+        try:
+            stats = AndroidMaven.FusionnerManifestes(manifest, libs, app_id, fusionne)
+        except AndroidMaven.ErreurMaven as e:
+            Colored.PrintError(f"[Android:maven] {e}")
+            return False, [], manifest
+        Reporter.Info(f"[Android:maven] manifestes fusionnés : {stats['bibliotheques']} bibliothèques, "
+                      f"{stats['permissions']} permissions, {stats['composants']} composants, "
+                      f"{stats['requetes']} requêtes")
+        args: List[str] = []
+        dossier = build_dir / "maven-res"
+        FileSystem.MakeDirectory(dossier)
+        for i, b in enumerate(ens.bibliotheques):
+            if b.res is None:
+                continue
+            archive = dossier / f"{i:03d}.zip"
+            cmd = [str(self.aapt2), "compile", "--dir", str(b.res), "-o", str(archive)]
+            result = Process.ExecuteCommand(cmd, cwd=build_dir, captureOutput=True, silent=False)
+            self._lastResult = result
+            if result.returnCode != 0:
+                Colored.PrintError(f"[Android:maven] aapt2 compile a échoué pour {b.nom}")
+                return False, [], manifest
+            args += ["-R", str(archive)]
+        if args:
+            args.append("--auto-add-overlay")
+        paquets = [p for p in ens.paquetsR if p != app_id]
+        if paquets:
+            args += ["--extra-packages", ":".join(paquets)]
+        licences = build_dir / "LICENCES_TIERCES.txt"
+        AndroidMaven.EcrireLicences(ens.artefacts, licences)
+        try:
+            shutil.copy2(licences, Path(self.GetTargetDir(project)) / "LICENCES_TIERCES.txt")
+        except (OSError, AttributeError):
+            pass
+        return True, args, fusionne
+
+    def _MavenContenu(self, project: Project, presents: set, abis: List[str]) -> List[Tuple[str, str, object]]:
+        """(13/12/2026, relais 2) Ce que Gradle met aussi dans le paquet, en liste (genre, chemin dans l'APK, source) :
+        « java » (octets) : les ressources Java des jars (META-INF/services, *.properties, *.kotlin_builtins...) ;
+        « asset » (Path) : les assets/ des AAR ; « lib » (Path) : leurs jni/<abi>/*.so. Ce qui est dans `presents`
+        (chemins de l'APK, complétés au fil de l'eau) n'est pas remplacé. Sans androidmaven : liste vide. Servi à l'APK
+        (_MavenDansLeZip) et à l'AAB (_MavenPourAAB), dans le même ordre qu'avant."""
+        ens = self._MavenSiPrete(project)
+        if ens is None:
+            return []
+        contenu: List[Tuple[str, str, object]] = []
+        par_jar: Dict[Path, List[str]] = {}
+        for nom, jar in AndroidMaven.RessourcesJava(ens.jars):
+            if nom not in presents:
+                par_jar.setdefault(jar, []).append(nom)
+                presents.add(nom)
+        for jar, noms in par_jar.items():
+            with zipfile.ZipFile(jar) as zj:
+                for nom in noms:
+                    contenu.append(("java", nom, zj.read(nom)))
+        for b in ens.bibliotheques:
+            if b.assets is not None:
+                for f in sorted(b.assets.rglob("*")):
+                    arc = f"assets/{f.relative_to(b.assets).as_posix()}"
+                    if f.is_file() and arc not in presents:
+                        contenu.append(("asset", arc, f))
+                        presents.add(arc)
+            if b.jni is not None:
+                for abi in abis:
+                    for so in sorted((b.jni / abi).glob("*.so")):
+                        arc = f"lib/{abi}/{so.name}"
+                        if arc not in presents:
+                            contenu.append(("lib", arc, so))
+                            presents.add(arc)
+        return contenu
+
+    def _MavenDansLeZip(self, project: Project, zf: zipfile.ZipFile, abis: List[str]) -> None:
+        """Ce que Gradle met aussi dans l'APK (voir _MavenContenu). Ce qui existe déjà (ou que les assets du projet
+        vont écrire) n'est pas remplacé. Sans androidmaven : rien."""
+        if self._MavenSiPrete(project) is None:
+            return
+        presents = set(zf.namelist())
+        for asset in getattr(project, 'androidAssets', None) or []:
+            asset_path = Path(self.ResolveProjectPath(project, asset))
+            if asset_path.is_dir():
+                presents.update(f"assets/{f.relative_to(asset_path).as_posix()}" for f in asset_path.rglob("*")
+                                if f.is_file())
+            else:
+                presents.add(f"assets/{asset_path.name}")
+        for genre, arc, source in self._MavenContenu(project, presents, abis):
+            if genre == "java":
+                zf.writestr(arc, source)
+            else:
+                zf.write(source, arc)
+
+    def _MavenPourAAB(self, project: Project, apk_proto: Path, libs_par_abi: Dict[str, List[str]],
+                      donnees: List[Tuple[Path, str]]):
+        """(13/12/2026, relais 2) Le même contenu que _MavenDansLeZip, rangé comme bundletool le range dans un AAB :
+        les assets des AAR rejoignent `donnees` (base/assets/), leurs .so rejoignent `libs_par_abi` (base/lib/<abi>/,
+        vérifiés sur 16 Ko comme ceux du projet), les ressources Java partent sous base/root/ (posées à la racine de
+        l'APK que Google Play tire de l'AAB). Rend (ok, [(chemin, octets)] pour base/root/). Sans androidmaven :
+        (True, []) et rien n'est touché."""
+        if self._MavenSiPrete(project) is None:
+            return True, []
+        if os.environ.get("JENGA_MUTATION") == "maven-aab-sans-contenu":
+            return True, []
+        from . import AndroidBundle as AB
+        presents = {f"assets/{rel.replace(chr(92), '/').lstrip('/')}" for _f, rel in donnees}
+        presents.update(f"lib/{abi}/{Path(lib).name}" for abi in libs_par_abi for lib in libs_par_abi[abi])
+        with zipfile.ZipFile(apk_proto) as proto:
+            presents.update(proto.namelist())
+        racine: List[Tuple[str, bytes]] = []
+        mal_alignes = []
+        for genre, arc, source in self._MavenContenu(project, presents, sorted(libs_par_abi)):
+            if genre == "java":
+                racine.append((arc, source))
+            elif genre == "asset":
+                donnees.append((source, arc[len("assets/"):]))
+            else:
+                abi = arc.split("/")[1]
+                try:
+                    bon, texte = AB.JugerAlignement16K(Path(source).read_bytes())
+                except (OSError, ValueError) as e:
+                    bon, texte = False, str(e)
+                Reporter.Info(f"  {abi}/{Path(source).name} (maven) : {texte}{'' if bon else '  NON ALIGNE SUR 16 Ko'}")
+                if not bon:
+                    mal_alignes.append(f"{abi}/{Path(source).name}")
+                # Une liste neuve : celles reçues peuvent être celles de l'appelant (_BuildUniversalAPK).
+                libs_par_abi[abi] = list(libs_par_abi.get(abi, [])) + [str(source)]
+        if mal_alignes:
+            Reporter.Error("AAB refuse : bibliotheque(s) Maven non alignee(s) sur 16 Ko : " + ", ".join(mal_alignes) +
+                           " (une version plus recente de la bibliotheque, alignee pour Android 15)")
+            return False, []
+        return True, racine
+
     def _LinkResources(self, project: Project, res_zip: Path, r_java_dir: Path, build_dir: Path) -> bool:
         """aapt2 link."""
         manifest = Path(self.ResolveProjectPath(project, "AndroidManifest.xml"))
         if not manifest.exists():
             manifest = self._GenerateManifest(project, build_dir)
+
+        # (13/12/2026, lot/maven-aar) androidmaven : manifeste fusionné, ressources des AAR en couches (-R), une classe R
+        # par paquet de bibliothèque. Sans androidmaven : (True, [], manifest), la commande est celle d'avant.
+        ok, maven_args, manifest = self._MavenPourLien(project, build_dir, manifest)
+        if not ok:
+            return False
 
         cmd = [
             str(self.aapt2), "link",
@@ -1942,6 +2143,7 @@ class AndroidBuilder(Builder):
         ]
         if res_zip.exists() and res_zip.stat().st_size > 0:
             cmd.append(str(res_zip))
+        cmd += maven_args
 
         result = Process.ExecuteCommand(cmd, cwd=build_dir, captureOutput=True, silent=False)
         self._lastResult = result
@@ -1967,7 +2169,15 @@ class AndroidBuilder(Builder):
         application.set(f"{{{android_ns}}}label", project.name)
         # Détection de la présence de code Java
         has_java = bool(self._CollectJavaSourceFiles(project))
-        application.set(f"{{{android_ns}}}hasCode", "true" if has_java else "false")
+        # (13/12/2026, lot/maven-aar) des bibliothèques Maven sont du code (dex) même sans source Java du projet.
+        a_maven = bool(getattr(project, "androidMaven", None))
+        application.set(f"{{{android_ns}}}hasCode", "true" if (has_java or a_maven) else "false")
+        # (13/12/2026, lot/maven-aar) androidmetadata({nom: valeur}) : des <meta-data> d'application (l'identifiant AdMob
+        # com.google.android.gms.ads.APPLICATION_ID, sans lequel le SDK s'arrête au démarrage). Rien posé : rien écrit.
+        for meta_nom, meta_val in (getattr(project, "androidMetaData", None) or {}).items():
+            meta_app = ET.SubElement(application, "meta-data")
+            meta_app.set(f"{{{android_ns}}}name", str(meta_nom))
+            meta_app.set(f"{{{android_ns}}}value", str(meta_val))
 
         # Icone d'app : si appicon() ou androidappicon() est configure et que
         # le format est compatible Android, on reference @mipmap/ic_launcher.
@@ -1999,6 +2209,10 @@ class AndroidBuilder(Builder):
         elif project.androidNativeActivity and has_java and getattr(project, "androidActivityClass", ""):
             # Activity Java custom = sous-classe de NativeActivity (IME complet, etc.)
             activity_name = project.androidActivityClass
+        elif project.androidNativeActivity and a_maven and not getattr(project, "androidActivityClass", ""):
+            # (13/12/2026, lot/maven-aar) du Java (le pont vers une bibliothèque) sans Activity à soi : la NativeActivity
+            # reste l'activité ; avant, du Java sans androidactivityclass() laissait le manifeste SANS activité.
+            activity_name = "android.app.NativeActivity"
 
         if activity_name:
             # NativeActivity standard OU sous-classe Java custom.
@@ -2082,6 +2296,9 @@ class AndroidBuilder(Builder):
             for lib in nativeLibs:
                 arcname = f"lib/{self.ndk_abi}/{Path(lib).name}"
                 zf.write(lib, arcname)
+
+            # (13/12/2026, lot/maven-aar) ressources Java, assets et .so des bibliothèques Maven (rien sans androidmaven).
+            self._MavenDansLeZip(project, zf, [self.ndk_abi])
 
             # AndroidManifest.xml (only if not already in zip from resources.apk)
             if "AndroidManifest.xml" not in zf.namelist():
@@ -2215,11 +2432,18 @@ class AndroidBuilder(Builder):
             elif asset_path.is_file():
                 donnees.append((asset_path, asset_path.name))
 
+        # 4 bis. (13/12/2026, lot/maven-aar, relais 2) androidmaven : assets, .so (16 Ko vérifiés) et ressources Java des
+        #    bibliothèques, rangés comme bundletool. Sans androidmaven : rien ne change.
+        ok, racine = self._MavenPourAAB(project, apk_proto, libs_par_abi, donnees)
+        if not ok:
+            return False
+
         # 5. Le paquet.
         aab_unsigned = build_dir / f"{nom}-unsigned.aab"
         aab_signed = build_dir / f"{nom}.aab"
         try:
-            AB.WriteAppBundle(aab_unsigned, apk_proto, sorted(dex_files), libs_par_abi, donnees, AB.EncodeBundleConfig())
+            AB.WriteAppBundle(aab_unsigned, apk_proto, sorted(dex_files), libs_par_abi, donnees, AB.EncodeBundleConfig(),
+                              racine=racine)
         except (OSError, ValueError) as e:
             Reporter.Error(f"AAB : {e}")
             return False
@@ -2244,6 +2468,13 @@ class AndroidBuilder(Builder):
         manifest = Path(self.ResolveProjectPath(project, "AndroidManifest.xml"))
         if not manifest.exists():
             manifest = self._GenerateManifest(project, build_dir)
+        # (13/12/2026, lot/maven-aar, relais 2) androidmaven, comme _LinkResources : manifeste fusionné, ressources des
+        # AAR en couches, classes R des bibliothèques. Sans androidmaven : (True, [], manifest), la commande d'avant.
+        ok, maven_args, manifest = self._MavenPourLien(project, build_dir, manifest)
+        if not ok:
+            return False
+        if os.environ.get("JENGA_MUTATION") == "maven-aab-sans-lien":
+            maven_args = []
         cmd = [
             str(self.aapt2), "link", "--proto-format",
             "-I", str(self.platform_jar),
@@ -2253,6 +2484,7 @@ class AndroidBuilder(Builder):
         ]
         if res_zip.exists() and res_zip.stat().st_size > 0:
             cmd.append(str(res_zip))
+        cmd += maven_args
         result = Process.ExecuteCommand(cmd, cwd=build_dir, captureOutput=True, silent=False)
         self._lastResult = result
         return result.returnCode == 0

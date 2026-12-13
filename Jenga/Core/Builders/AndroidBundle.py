@@ -184,14 +184,17 @@ def _Ecrire(zf: zipfile.ZipFile, nom: str, contenu: bytes) -> None:
 
 
 def WriteAppBundle(sortie: Path, apk_proto: Path, dex: Iterable[Path], libs_par_abi: Dict[str, List[str]],
-                   donnees: Iterable[Tuple[Path, str]], bundle_config: bytes) -> List[str]:
+                   donnees: Iterable[Tuple[Path, str]], bundle_config: bytes,
+                   racine: Iterable[Tuple[str, bytes]] = ()) -> List[str]:
     """
     Écrit l'AAB `sortie` à partir de :
       - `apk_proto` : la sortie de `aapt2 link --proto-format` (AndroidManifest.xml, resources.pb, res/...) ;
       - `dex` : les .dex (renommés classes.dex, classes2.dex... dans l'ordre reçu) ;
       - `libs_par_abi` : {« arm64-v8a » : [chemins des .so]} ;
       - `donnees` : (fichier, chemin relatif sous assets/) ;
-      - `bundle_config` : les octets de BundleConfig.pb.
+      - `bundle_config` : les octets de BundleConfig.pb ;
+      - `racine` : (chemin, octets) à poser sous base/root/, à la racine de l'APK que Google Play tire de l'AAB (les
+        ressources Java des bibliothèques Maven : META-INF/services...). Vide par défaut : le fichier d'avant.
     Rend la liste des entrées écrites, dans l'ordre. Les entrées sont triées et datées du même jour : le même contenu
     donne le même fichier.
     """
@@ -219,6 +222,11 @@ def WriteAppBundle(sortie: Path, apk_proto: Path, dex: Iterable[Path], libs_par_
         chemin = "assets/" + relatif.replace("\\", "/").lstrip("/")
         entrees["base/" + chemin] = Path(fichier).read_bytes()
         dossiers_donnees.append(chemin.rsplit("/", 1)[0])
+    for chemin, contenu in racine:
+        chemin = chemin.replace("\\", "/").lstrip("/")
+        if ".." in chemin.split("/"):
+            raise ValueError(f"chemin refuse sous base/root/ : {chemin}")
+        entrees.setdefault("base/root/" + chemin, contenu)
     # Les tables de ciblage que bundletool ecrit (et que Google Play lit) : native.pb et assets.pb.
     abis_avec_libs = [abi for abi in libs_par_abi if libs_par_abi[abi]]
     if abis_avec_libs:

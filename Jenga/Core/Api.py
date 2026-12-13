@@ -406,6 +406,11 @@ class Project:
     # "com.nkentseu.window.NkNativeActivity"). Si defini avec des sources Java,
     # le manifeste genere pointe cette Activity au lieu de android.app.NativeActivity.
     androidActivityClass: str = ""
+    # (13/12/2026, lot/maven-aar) bibliothèques Android tirées d'un dépôt Maven (« groupe:artefact:version »), leurs
+    # dépôts (vide : Maven de Google puis Maven Central) et des <meta-data> d'application. Voir Builders/AndroidMaven.py.
+    androidMaven: List[str] = field(default_factory=list)
+    androidMavenRepos: List[str] = field(default_factory=list)
+    androidMetaData: Dict[str, str] = field(default_factory=dict)
 
     # ── Signature des applications de BUREAU ────────────────────────────
     # Android et iOS avaient leur signature ; Windows, macOS et Linux non, et
@@ -2450,6 +2455,27 @@ def androidactivityclass(name: str) -> None:
     Ex : androidactivityclass("com.nkentseu.window.NkNativeActivity")."""
     if _currentProject:
         _currentProject.androidActivityClass = name
+
+def androidmaven(coordinates: List[str]) -> None:
+    """(13/12/2026) Bibliothèques Android venues de Maven, résolues avec leurs dépendances, sans Gradle :
+    androidmaven(["com.google.android.gms:play-services-ads:25.5.0"]). Les AAR apportent leurs classes, leurs
+    ressources et leur manifeste (fusionné dans celui de l'application). Cache hors du dépôt : %LOCALAPPDATA%\\Jenga\\maven
+    (JENGA_MAVEN_CACHE) ; sommes SHA-1 vérifiées ; licences écrites dans LICENCES_TIERCES.txt."""
+    if _currentProject:
+        for c in coordinates:
+            if c not in _currentProject.androidMaven:
+                _currentProject.androidMaven.append(c)
+
+def androidmavenrepos(urls: List[str]) -> None:
+    """(13/12/2026) Les dépôts Maven d'androidmaven, dans l'ordre (par défaut : Maven de Google, puis Maven Central)."""
+    if _currentProject:
+        _currentProject.androidMavenRepos = list(urls)
+
+def androidmetadata(values: Dict[str, str]) -> None:
+    """(13/12/2026) Des <meta-data> d'<application> dans le manifeste généré, par exemple l'identifiant d'application
+    AdMob : androidmetadata({"com.google.android.gms.ads.APPLICATION_ID": "ca-app-pub-...~..."})."""
+    if _currentProject:
+        _currentProject.androidMetaData.update({str(k): str(v) for k, v in values.items()})
 
 # --- Emscripten specific ---
 def emscriptenshellfile(path: str) -> None:
