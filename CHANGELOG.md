@@ -22,6 +22,9 @@ Les kits des cours (« il y a encore des défauts sur les kits », Rodolf, 11/12
 - **Argument vide** (`Core/Builder.py`) : une valeur vide ou faite de guillemets (`""`, `' '`) dans links, libDirs,
   ldflags, cflags, cxxflags, includeDirs ou frameworks est retirée, avec un avertissement. clang 18 la prenait pour
   un fichier (« clang-18: no such file or directory: "" ») au lien du projet de tests.
+- **Ligne de commande trop longue** (`Utils/Process.py`) : sous Windows, une bibliothèque de plusieurs centaines de
+  fichiers dans un dossier au chemin long échouait sur « ar.exe : Command not found ». Les fichiers objets passent
+  maintenant par un fichier de réponse (`@fichier`) dès que la ligne dépasse la limite, et l'erreur dit son vrai nom.
 - **Sources en double** (`Core/Builder.py`) : un fichier cité deux fois par les motifs n'est compilé qu'une fois.
 - **Module de kit dans `dependson`** (`Core/DependencyResolver.py`, `Core/Api.py`) : « unknown project 'NKCore' »
   dit maintenant que c'est un module de kit (loadkit puis fonction d'usage) et cite les kits chargés ; la

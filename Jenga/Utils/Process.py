@@ -11,8 +11,9 @@ import os
 import signal
 import sys
 import shutil
+import tempfile
 from .FastWhich import Which as _FastWhich
-from typing import List, Optional, Union, Dict, Any
+from typing import List, Optional, Union, Dict, Any, Tuple
 from pathlib import Path
 from threading import Timer
 
@@ -28,6 +29,66 @@ def _FormatCommand(args: Union[str, List[str]]) -> str:
     if isinstance(args, str):
         return args
     return " ".join(shlex.quote(str(a)) for a in args)
+
+# (15/12/2026) LA LIGNE DE COMMANDE TROP LONGUE. Windows n'en accepte que 32 767 caracteres (CreateProcess), et 8 191 par
+# `cmd /c`. Une bibliotheque de quelques centaines de fichiers, dans un dossier au chemin long, les depasse : `ar.exe rcs`
+# echouait alors avec « Command not found », un message faux (l'erreur 206 de Windows arrive en FileNotFoundError).
+# ar, llvm-ar, gcc, clang, lld, lib, link, cl et zig lisent tous des arguments dans un fichier, donne par « @fichier ».
+_LIMITE_EXE = 32000
+_LIMITE_CMD = 8000
+_OBJETS = (".o", ".obj", ".a", ".lib")
+
+
+def _EstObjet(arg: str) -> bool:
+    return arg.lower().endswith(_OBJETS) and not arg.startswith(("-", "/", "@"))
+
+
+def _EncodageReponse(outil: str) -> str:
+    """L'encodage que l'outil attend dans son fichier de reponse (un chemin peut porter des accents)."""
+    nom = os.path.basename(outil).lower()
+    if any(m in nom for m in ("clang", "llvm", "lld", "zig", "emcc", "em++", "emar")):
+        return "utf-8"
+    if os.path.splitext(nom)[0] in ("cl", "lib", "link"):
+        return "utf-16"
+    return "mbcs"  # GNU (ar, gcc, g++, ld) : la page de code du systeme
+
+
+def _RaccourcirParFichierReponse(args: List[str]) -> Tuple[List[str], List[str]]:
+    """Windows : si la commande est trop longue, chaque suite de fichiers objets ou d'archives passe par un fichier de
+    reponse, A SA PLACE (l'ordre des bibliotheques compte au lien). Rend (arguments, fichiers a effacer ensuite) ; une
+    commande assez courte ressort telle quelle, sans fichier."""
+    textes = [str(a) for a in args]
+    if not textes:
+        return args, []
+    par_cmd = textes[0].lower().endswith((".cmd", ".bat"))
+    if len(subprocess.list2cmdline(textes)) < (_LIMITE_CMD if par_cmd else _LIMITE_EXE):
+        return args, []
+    sortie: List[str] = []
+    fichiers: List[str] = []
+    encodage = _EncodageReponse(textes[0])
+    i = 0
+    while i < len(textes):
+        j = i
+        while i > 0 and j < len(textes) and _EstObjet(textes[j]):
+            j += 1
+        if j - i < 2:
+            sortie.append(textes[i])
+            i += 1
+            continue
+        # Barres obliques et guillemets : lus pareil par tous ces outils (une barre inverse est un echappement pour GNU).
+        lignes = "".join('"%s"\n' % a.replace("\\", "/") for a in textes[i:j])
+        try:
+            octets = lignes.encode(encodage)
+        except UnicodeEncodeError:
+            octets = lignes.encode("utf-8")
+        fd, chemin = tempfile.mkstemp(prefix="jenga_", suffix=".rsp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(octets)
+        fichiers.append(chemin)
+        sortie.append("@" + chemin.replace("\\", "/"))
+        i = j
+    return sortie, fichiers
+
 
 def _KillProcess(proc: subprocess.Popen) -> None:
     """Kill process and its children."""
@@ -88,6 +149,20 @@ class Process:
         - input: string to pass to stdin.
         - silent: if captureOutput=False, suppress output to parent streams.
         """
+        # (15/12/2026) Trop longue pour Windows : les fichiers objets passent par un fichier de reponse.
+        if sys.platform == "win32" and not shell and isinstance(args, list):
+            courts, fichiers = _RaccourcirParFichierReponse(args)
+            if fichiers:
+                try:
+                    return Process.ExecuteCommand(courts, cwd=cwd, env=env, timeout=timeout, captureOutput=captureOutput,
+                                                  check=check, input=input, silent=silent)
+                finally:
+                    for chemin in fichiers:
+                        try:
+                            os.remove(chemin)
+                        except OSError:
+                            pass
+
         cmd_str = _FormatCommand(args)
         _Cancel.Check()  # (2.10.2) construction annulee : on ne lance plus rien
 
@@ -145,6 +220,9 @@ class Process:
                 errors="replace"
             )
         except FileNotFoundError as e:
+            if getattr(e, "winerror", None) == 206:  # ERROR_FILENAME_EXCED_RANGE : l'outil existe, la ligne est trop longue
+                raise OSError(f"Command line too long for Windows ({len(cmd_str)} characters, limit 32767): "
+                              f"{cmd_str[:300]}...") from e
             raise FileNotFoundError(f"Command not found: {cmd_str}") from e
 
         _Cancel.Register(proc)  # (2.10.2) Request() termine cet enfant et ses descendants
