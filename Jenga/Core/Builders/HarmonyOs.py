@@ -115,6 +115,24 @@ class HarmonyOsBuilder(Builder):
     ses fichiers temporaires dans GetTargetDir().
     """
 
+    # (15/12/2026) Les permissions que l'utilisateur accorde lui-meme, et la phrase que le systeme lui montre.
+    _RAISONS_PERMISSIONS = {
+        "ohos.permission.CAMERA": "Pour prendre une photo quand vous le demandez.",
+        "ohos.permission.MICROPHONE": "Pour enregistrer le son quand vous le demandez.",
+        "ohos.permission.APPROXIMATELY_LOCATION": "Pour situer ce que vous faites dans l'application.",
+        "ohos.permission.LOCATION": "Pour situer ce que vous faites dans l'application.",
+    }
+
+    @staticmethod
+    def _NomRaison(permission: str) -> str:
+        return "raison_" + permission.rsplit(".", 1)[-1].lower()
+
+    def _RaisonsJson(self, project) -> str:
+        """Les lignes de string.json qui portent la raison de chaque permission demandee par le projet."""
+        demandees = getattr(project, "harmonyPermissions", []) or []
+        return "".join('    { "name": "' + self._NomRaison(p) + '", "value": "' + r + '" },\n'
+                       for p, r in self._RAISONS_PERMISSIONS.items() if p in demandees)
+
     def __init__(self, workspace, config, platform, targetOs, targetArch,
                  targetEnv=None, verbose=False,
                  action: str = "build", options: Optional[List[str]] = None):
@@ -1382,11 +1400,16 @@ class HarmonyOsBuilder(Builder):
 
             # Construit le bloc JSON5 "requestPermissions" (omis si vide pour
             # rester proche du template officiel quand l'app n'a pas de perms).
+            # (15/12/2026) Une permission que l'utilisateur accorde lui-meme (camera, micro, galerie...) exige « reason »
+            # (une ressource $string) et « usedScene » : sans eux, hvigor refuse de construire le .hap (00303218).
             permissions_block = ""
             if ordered_perms:
-                entries = ",\n".join(
-                    '      { "name": "' + p + '" }' for p in ordered_perms
-                )
+                def _entree(p):
+                    if p not in self._RAISONS_PERMISSIONS:
+                        return '      { "name": "' + p + '" }'
+                    return ('      { "name": "' + p + '", "reason": "$string:' + self._NomRaison(p) + '",'
+                            ' "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } }')
+                entries = ",\n".join(_entree(p) for p in ordered_perms)
                 permissions_block = (
                     '    "requestPermissions": [\n'
                     + entries + "\n"
@@ -1451,7 +1474,7 @@ class HarmonyOsBuilder(Builder):
             entry_res_element.mkdir(parents=True, exist_ok=True)
             entry_strings.write_text(
                 '{\n'
-                '  "string": [\n'
+                '  "string": [\n' + self._RaisonsJson(project) +
                 '    { "name": "module_desc",       "value": "module description" },\n'
                 '    { "name": "EntryAbility_desc",  "value": "description" },\n'
                 '    { "name": "EntryAbility_label", "value": "' + app_name + '" }\n'
@@ -1667,7 +1690,7 @@ class HarmonyOsBuilder(Builder):
         if entry_strings.exists():
             entry_strings.write_text(
                 '{\n'
-                '  "string": [\n'
+                '  "string": [\n' + self._RaisonsJson(project) +
                 '    { "name": "module_desc",       "value": "module description" },\n'
                 '    { "name": "EntryAbility_desc",  "value": "description" },\n'
                 f'   {{ "name": "EntryAbility_label", "value": "{app_name}" }}\n'
