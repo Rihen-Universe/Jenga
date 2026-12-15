@@ -195,10 +195,15 @@ Sous Windows, chaque compilateur installé a aussi une chaîne à son nom (`msys
 `androidversioncode` · `androidversionname` · `androidminsdk` ·
 `androidtargetsdk` · `androidcompilesdk` · `androidabis` · `androidproguard` ·
 `androidproguardrules` · `androidassets` · `androidisgame` ·
-`androidpermissions` · `androidstl` · `androidnativeactivity` ·
+`androidpermissions` · `androidfeatures` · `androidstl` · `androidnativeactivity` ·
 `androidallowrotation` · `androidlargeheap` · `androidscreenorientation` · `ndkversion` ·
 `androidsign` · `androidkeystore` · `androidkeystorepass` · `androidkeyalias` ·
 `androidjavafiles` · `androidjavalibs`.
+
+`androidfeatures({"android.hardware.camera": False})` écrit un `<uses-feature>` dans le manifeste : le matériel dont
+l'application se sert, et s'il est obligatoire. La permission `CAMERA` rend à elle seule obligatoires
+`android.hardware.camera` et `android.hardware.camera.autofocus` : sans cette ligne, Google Play ne propose pas
+l'application aux appareils sans appareil photo. Une liste de noms les déclare tous obligatoires.
 
 ### Signature des applications de bureau
 

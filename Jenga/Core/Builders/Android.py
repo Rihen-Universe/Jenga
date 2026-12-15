@@ -2270,6 +2270,15 @@ class AndroidBuilder(Builder):
             seen.add(perm)
             ET.SubElement(manifest, "uses-permission", {f"{{{android_ns}}}name": perm})
 
+        # (15/12/2026, lot/android-features) androidfeatures({nom: obligatoire}) : sans cette balise, Google Play tient
+        # le matériel d'une permission (la caméra de CAMERA) pour obligatoire et cache l'application aux appareils qui
+        # ne l'ont pas. Rien posé : rien écrit. Contre-épreuve : JENGA_MUTATION=android-features-obligatoires.
+        mutation = os.environ.get("JENGA_MUTATION", "") == "android-features-obligatoires"
+        for nom, obligatoire in (getattr(project, "androidFeatures", None) or {}).items():
+            trait = ET.SubElement(manifest, "uses-feature")
+            trait.set(f"{{{android_ns}}}name", str(nom))
+            trait.set(f"{{{android_ns}}}required", "true" if (obligatoire or mutation) else "false")
+
         tree = ET.ElementTree(manifest)
         tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
         return manifest_path

@@ -391,6 +391,7 @@ class Project:
     androidProguardRules: List[str] = field(default_factory=list)
     androidAssets: List[str] = field(default_factory=list)
     androidPermissions: List[str] = field(default_factory=list)
+    androidFeatures: Dict[str, bool] = field(default_factory=dict)
     androidNativeActivity: bool = True
     androidAllowRotation: bool = True
     androidStl: str = ""  # "c++_static" | "c++_shared" | "" (auto)
@@ -2470,6 +2471,18 @@ def androidmavenrepos(urls: List[str]) -> None:
     """(13/12/2026) Les dépôts Maven d'androidmaven, dans l'ordre (par défaut : Maven de Google, puis Maven Central)."""
     if _currentProject:
         _currentProject.androidMavenRepos = list(urls)
+
+def androidfeatures(features) -> None:
+    """(15/12/2026) Les <uses-feature> du manifeste généré : le matériel dont l'application se sert, et s'il est
+    OBLIGATOIRE. androidfeatures({"android.hardware.camera": False}) écrit
+    <uses-feature android:name="android.hardware.camera" android:required="false"/> : l'application reste proposée
+    par Google Play aux appareils sans appareil photo. Une liste de noms les déclare tous obligatoires.
+    Attention : la permission CAMERA exige à elle seule android.hardware.camera ET
+    android.hardware.camera.autofocus ; pour une caméra facultative, déclarer les deux à False."""
+    if _currentProject:
+        if not isinstance(features, dict):
+            features = {f: True for f in ([features] if isinstance(features, str) else features)}
+        _currentProject.androidFeatures.update({str(k): bool(v) for k, v in features.items()})
 
 def androidmetadata(values: Dict[str, str]) -> None:
     """(13/12/2026) Des <meta-data> d'<application> dans le manifeste généré, par exemple l'identifiant d'application
@@ -4791,7 +4804,7 @@ __all__ = [
     'androidapplicationid', 'androidversioncode', 'androidversionname',
     'androidminsdk', 'androidtargetsdk', 'androidcompilesdk',
     'androidabis', 'androidproguard', 'androidproguardrules',
-    'androidassets', 'androidisgame', 'androidpermissions', 'androidnativeactivity',
+    'androidassets', 'androidisgame', 'androidpermissions', 'androidfeatures', 'androidnativeactivity',
     'androidstl', 'androidallowrotation', 'androidlargeheap', 'androidscreenorientation',
     'androidjavafiles', 'androidjavalibs', 'androidactivityclass',
     'ndkversion', 'androidsign', 'androidkeystore', 'androidkeystorepass', 'androidkeyalias',
@@ -4944,7 +4957,7 @@ _PROJECT_ONLY_WORDS = (
     "postbuild", "prelink", "postlink", "androidapplicationid", "androidversioncode",
     "androidversionname", "androidminsdk", "androidtargetsdk", "androidcompilesdk",
     "androidabis", "androidproguard", "androidproguardrules", "androidassets",
-    "androidisgame", "androidpermissions", "androidstl", "androidnativeactivity",
+    "androidisgame", "androidpermissions", "androidfeatures", "androidstl", "androidnativeactivity",
     "androidallowrotation", "androidlargeheap", "ndkversion", "androidsign",
     "androidkeystore", "androidkeystorepass", "androidkeyalias", "androidjavafiles",
     "androidjavalibs", "androidactivityclass", "emscriptenshellfile", "emscriptencanvasid",
