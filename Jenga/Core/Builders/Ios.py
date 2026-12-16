@@ -20,6 +20,7 @@ from ..Builder import Builder
 from ..Platform import Platform
 from ..IconConverter import ResolveIconFor, PLATFORM_IOS
 from .AppleUniversal import AppleUniversalMixin, NormaliserArchsApple
+from .Macos import MacOSBuilder
 
 
 class DirectIOSBuilder(AppleUniversalMixin, Builder):
@@ -28,6 +29,12 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
     """
 
     APPLE_OS_TAG = "iOS"
+
+    # (16/12/2026) Les deux regles de macOS, qui manquaient ici : objcarc() etait IGNORE sur iOS (le Metal de NKCanvas,
+    # ecrit pour ARC, perdait un drawable par image), et les frameworks des bibliotheques statiques n'arrivaient pas au
+    # lien de l'application (« symbole introuvable » pour Security, CoreFoundation...). Un seul code pour les deux.
+    _DrapeauxArc = staticmethod(MacOSBuilder._DrapeauxArc)
+    _FrameworksDesDependancesStatiques = MacOSBuilder._FrameworksDesDependancesStatiques
 
     _TARGETS: Dict[TargetOS, Dict[str, object]] = {
         TargetOS.IOS: {
@@ -316,6 +323,7 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
         args.extend(self._GetCompilerFlags(project))
         if self.IsModuleFile(sourceFile):
             args.extend(self.GetModuleFlags(project, sourceFile))
+        args.extend(self._DrapeauxArc(project, src))
         args.append(str(src))
 
         result = Process.ExecuteCommand(args, captureOutput=True, silent=False)
@@ -339,7 +347,9 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
             if not app_bundle:
                 return False
 
-            if not self.is_simulator and project.iosSigningIdentity:
+            # (16/12/2026) L'identite peut aussi venir de l'environnement (la machine de GitHub, ou le trousseau est
+            # jetable) : elle n'est alors ecrite dans aucun fichier du projet.
+            if not self.is_simulator and (project.iosSigningIdentity or os.environ.get("JENGA_IOS_IDENTITE")):
                 if not self._Codesign(app_bundle, project):
                     return False
 
@@ -375,9 +385,12 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
         if not self.is_simulator:
             for framework in list(self.target_profile["device_frameworks"]):
                 args.extend(["-framework", framework])
-        # Frameworks spécifiques au projet
-        for framework in project.frameworks:
-            args.extend(["-framework", framework])
+        # Frameworks spécifiques au projet, puis ceux des bibliotheques statiques qu'il lie (16/12/2026)
+        dits = {args[i + 1] for i, a in enumerate(args[:-1]) if a == "-framework"}
+        for framework in list(project.frameworks) + self._FrameworksDesDependancesStatiques(project):
+            if framework not in dits:
+                dits.add(framework)
+                args.extend(["-framework", framework])
 
         # Framework paths
         for fw_path in getattr(self.toolchain, "frameworkPaths", []):
@@ -427,6 +440,10 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
                 FileSystem.MakeDirectory(dest.parent)
                 shutil.copy2(src, dest)
 
+        # (16/12/2026) Les ressources d'iosresources() : rangees par l'API, jamais copiees jusqu'ici.
+        if not self._CopierRessourcesIos(project, bundle_dir):
+            return None
+
         # Générer Info.plist. _GenerateInfoPlist écrit DÉJÀ bundle_dir/Info.plist :
         # la copie inconditionnelle plantait (« are the same file », premier
         # packaging iOS réel en CI, 2026-08-11). On ne copie que si le
@@ -443,8 +460,70 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
             icon_path = Path(self.ResolveProjectPath(project, resolved_icon))
             if icon_path.exists():
                 shutil.copy2(icon_path, bundle_dir / icon_path.name)
+                # (16/12/2026) Le catalogue d'icones (Assets.car) : toutes les tailles, et celle que l'App Store exige.
+                self._CompilerIconesIos(project, icon_path, bundle_dir)
 
         return bundle_dir
+
+    def _CopierRessourcesIos(self, project: Project, bundle_dir: Path) -> bool:
+        """(16/12/2026) iosresources() : un dossier entier sous son nom, un fichier a la racine, un motif fichier a
+        fichier. Faux (la construction s'arrete) si une ressource nommee n'existe pas."""
+        for motif in list(getattr(project, "iosResources", []) or []):
+            source = Path(self.ResolveProjectPath(project, motif))
+            if source.is_dir():
+                shutil.copytree(source, bundle_dir / source.name, dirs_exist_ok=True)
+                continue
+            if source.is_file():
+                shutil.copy2(source, bundle_dir / source.name)
+                continue
+            base = Path(self.ResolveProjectPath(project, "."))
+            trouves = FileSystem.ListFiles(base, motif, recursive=True, fullPath=True) if "*" in str(motif) else []
+            if not trouves:
+                Colored.PrintError(f"iosresources() : rien a copier pour « {motif} » ({source})")
+                return False
+            for f in trouves:
+                shutil.copy2(f, bundle_dir / Path(f).name)
+        return True
+
+    def _CompilerIconesIos(self, project: Project, icone: Path, bundle_dir: Path) -> bool:
+        """(16/12/2026) L'icone unique de 1024 x 1024 passee dans un catalogue (actool, fourni avec Xcode) : iOS y prend
+        toutes ses tailles. Sans actool, ou s'il refuse, il reste le PNG pose a la racine (CFBundleIconFile), dit a voix
+        haute : le simulateur le montre, l'App Store le refuserait."""
+        if self.targetOs not in (TargetOS.IOS, TargetOS.IPADOS) or icone.suffix.lower() != ".png":
+            return False
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                jeu = Path(tmp) / "Assets.xcassets" / "AppIcon.appiconset"
+                jeu.mkdir(parents=True)
+                taille = Process.ExecuteCommand(["sips", "-z", "1024", "1024", str(icone), "--out", str(jeu / "AppIcon.png")],
+                                                captureOutput=True, silent=True)
+                if taille.returnCode != 0:
+                    raise RuntimeError("sips n'a pas pu mettre l'icone en 1024 x 1024")
+                (jeu / "Contents.json").write_text(
+                    '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],'
+                    '"info":{"author":"jenga","version":1}}', encoding="utf-8")
+                partiel = Path(tmp) / "partiel.plist"
+                r = Process.ExecuteCommand([
+                    "xcrun", "actool", str(jeu.parent), "--compile", str(bundle_dir),
+                    "--platform", self.sdk_name, "--minimum-deployment-target", self.min_version,
+                    "--target-device", "iphone", "--target-device", "ipad",
+                    "--app-icon", "AppIcon", "--output-partial-info-plist", str(partiel),
+                ], captureOutput=True, silent=True)
+                if r.returnCode != 0 or not (bundle_dir / "Assets.car").exists() or not partiel.exists():
+                    raise RuntimeError("actool n'a pas rendu de catalogue")
+                with open(partiel, "rb") as f:
+                    ajout = plistlib.load(f)
+                chemin = bundle_dir / "Info.plist"
+                with open(chemin, "rb") as f:
+                    plist = plistlib.load(f)
+                plist.pop("CFBundleIconFile", None)  # l'ancienne cle passerait devant le catalogue
+                plist.update(ajout)
+                with open(chemin, "wb") as f:
+                    plistlib.dump(plist, f)
+                return True
+        except Exception as e:  # noqa: BLE001 -- une icone ne casse jamais une construction
+            Colored.PrintWarning(f"Icone iOS : catalogue non fait ({e}) ; le PNG seul est pose dans le bundle.")
+            return False
 
     def _GenerateInfoPlist(self, project: Project, bundle_dir: Path) -> Optional[Path]:
         app_name = project.targetName or project.name
@@ -455,7 +534,7 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
         )
         plist = {
             "CFBundleName": app_name,
-            "CFBundleDisplayName": app_name,
+            "CFBundleDisplayName": getattr(project, "iosDisplayName", "") or app_name,
             "CFBundleIdentifier": bundle_id,
             "CFBundleVersion": project.iosBuildNumber or "1",
             "CFBundleShortVersionString": project.iosVersion or "1.0",
@@ -464,6 +543,9 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
             "CFBundleSupportedPlatforms": [supported_platform],
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundleDevelopmentRegion": "en",
+            # (16/12/2026) MinimumOSVersion est la cle d'iOS (exigee a l'installation et par l'App Store) ;
+            # LSMinimumSystemVersion est celle de macOS, gardee pour ne rien changer a ce qui la lisait.
+            "MinimumOSVersion": self.min_version,
             "LSMinimumSystemVersion": self.min_version,
             "UIDeviceFamily": list(self.target_profile["device_family"]),
         }
@@ -483,6 +565,18 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
                 "UIInterfaceOrientationLandscapeLeft",
                 "UIInterfaceOrientationLandscapeRight",
             ]
+            # (16/12/2026) iosorientations() : les sens du projet, iPhone et iPad.
+            sens = list(getattr(project, "iosOrientations", []) or [])
+            if sens:
+                plist["UISupportedInterfaceOrientations"] = sens
+                plist["UISupportedInterfaceOrientations~ipad"] = list(sens)
+                paysage = [o for o in sens if "Landscape" in o]
+                if not paysage or len(paysage) == len(sens):
+                    plist["UIRequiresFullScreen"] = True
+            # (16/12/2026) L'ECRAN DE LANCEMENT. Sans cette cle (ni storyboard), iOS croit l'application faite pour les
+            # vieux telephones et l'affiche dans un rectangle de 320 x 480 points, bandes noires autour. Vide : le fond
+            # du systeme, le temps que l'application dessine.
+            plist["UILaunchScreen"] = {}
 
         # Voir _CreateAppBundle pour la logique de fallback iosAppIcon -> appIcon.
         resolved_icon = ResolveIconFor(project, PLATFORM_IOS)
@@ -504,27 +598,39 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
             # Defensif : ne jamais casser le build iOS pour un probleme firewall.
             pass
 
+        # (16/12/2026) iosinfoplist() : les cles du projet, en dernier (elles l'emportent).
+        plist.update(dict(getattr(project, "iosInfoPlist", {}) or {}))
+
         plist_path = bundle_dir / "Info.plist"
         with open(plist_path, "wb") as f:
             plistlib.dump(plist, f)
         return plist_path
 
     def _Codesign(self, bundle_path: Path, project: Project) -> bool:
-        identity = project.iosSigningIdentity
+        identity = project.iosSigningIdentity or os.environ.get("JENGA_IOS_IDENTITE", "")
         if not identity:
             identity = self._GetDefaultSigningIdentity()
             if not identity:
                 Colored.PrintWarning("No code signing identity found. Skipping codesign.")
                 return True
 
+        # (16/12/2026) Un vrai iPhone demande DANS l'application le profil (embedded.mobileprovision), et des droits qui
+        # sont ceux du profil. Les options d'avant (--timestamp, --options runtime) sont celles d'un programme pour Mac.
         entitlements = self._ResolveEntitlements(project, bundle_path)
+        profil = project.iosProvisioningProfile or os.environ.get("JENGA_IOS_PROFIL", "")
+        if profil and Path(self.ResolveProjectPath(project, profil)).is_file():
+            chemin = Path(self.ResolveProjectPath(project, profil))
+            shutil.copy2(chemin, bundle_path / "embedded.mobileprovision")
+            if entitlements is None:
+                entitlements = self._DroitsDuProfil(project, chemin, bundle_path)
+                if entitlements is None:
+                    return False
         args = [
             "codesign",
             "--force",
             "--sign", identity,
-            "--timestamp",
-            "--verbose",
-            "--options", "runtime",
+            "--timestamp=none",
+            "--generate-entitlement-der",
         ]
         if entitlements:
             args.extend(["--entitlements", str(entitlements)])
@@ -536,6 +642,36 @@ class DirectIOSBuilder(AppleUniversalMixin, Builder):
             Colored.PrintError(f"Code signing failed for {bundle_path}")
             return False
         return True
+
+    def _DroitsDuProfil(self, project: Project, profil: Path, bundle_path: Path) -> Optional[Path]:
+        """(16/12/2026) Les droits (entitlements) du profil, l'identifiant « EQUIPE.* » rendu exact. None : illisible, ou
+        profil fait pour une AUTRE application (Apple refuserait l'installation sans dire pourquoi)."""
+        sortie = bundle_path.parent / "Profil.plist"
+        r = Process.ExecuteCommand(["security", "cms", "-D", "-i", str(profil), "-o", str(sortie)],
+                                   captureOutput=True, silent=True)
+        try:
+            if r.returnCode != 0:
+                raise RuntimeError("security cms a refuse le profil")
+            with open(sortie, "rb") as f:
+                droits = dict(plistlib.load(f)["Entitlements"])
+            complet = str(droits["application-identifier"])
+            equipe, _, motif = complet.partition(".")
+            bundle_id = project.iosBundleId or f"com.{project.name}.app"
+            if motif.endswith("*"):
+                if not bundle_id.startswith(motif[:-1]):
+                    raise RuntimeError(f"le profil vaut pour « {motif} », l'application est « {bundle_id} »")
+                droits["application-identifier"] = f"{equipe}.{bundle_id}"
+            elif motif != bundle_id:
+                raise RuntimeError(f"le profil vaut pour « {motif} », l'application est « {bundle_id} »")
+        except Exception as e:  # noqa: BLE001
+            Colored.PrintError(f"Signature iOS : {e}")
+            return None
+        finally:
+            sortie.unlink(missing_ok=True)
+        fichier = bundle_path.parent / "Entitlements.plist"
+        with open(fichier, "wb") as f:
+            plistlib.dump(droits, f)
+        return fichier
 
     def _GetDefaultSigningIdentity(self) -> Optional[str]:
         try:

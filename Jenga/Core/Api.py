@@ -463,6 +463,11 @@ class Project:
 
     # Ressources spécifiques iOS (à copier dans le bundle)
     iosResources: List[str] = field(default_factory=list)
+    # (16/12/2026) Orientations du bundle (UISupportedInterfaceOrientations), vide : les defauts de Jenga ;
+    # nom affiche sous l'icone ; cles ajoutees a l'Info.plist. Voir iosorientations(), iosdisplayname(), iosinfoplist().
+    iosOrientations: List[str] = field(default_factory=list)
+    iosDisplayName: str = ""
+    iosInfoPlist: Dict[str, Any] = field(default_factory=dict)
 
     # Pour tvOS, watchOS, iPadOS, visionOS on peut avoir des champs similaires
     tvosMinSdk: str = ""
@@ -3003,8 +3008,47 @@ def iosprovisioningprofile(profile: str) -> None:
     if _currentProject:
         _currentProject.iosProvisioningProfile = str(profile or "").strip()
 
+_IOS_ORIENTATIONS_CONNUES = (
+    "UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+    "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight",
+)
+
+def iosorientations(orientations: List[str]) -> None:
+    """(16/12/2026) Les sens d'ecran que l'application accepte (UISupportedInterfaceOrientations, iPhone et iPad).
+
+    Sans appel : portrait et les deux paysages, comme avant. Une seule famille (que du portrait, ou que du paysage)
+    ecrit aussi UIRequiresFullScreen, qu'Apple demande a une application iPad qui n'accepte pas tous les sens."""
+    if not _currentProject:
+        return
+    valeurs = [orientations] if isinstance(orientations, str) else list(orientations or [])
+    for o in valeurs:
+        if o not in _IOS_ORIENTATIONS_CONNUES:
+            raise ValueError(f"iosorientations() : sens inconnu {o!r} (attendus : {', '.join(_IOS_ORIENTATIONS_CONNUES)})")
+    _currentProject.iosOrientations = valeurs
+
+def iosdisplayname(name: str) -> None:
+    """(16/12/2026) Le nom ecrit sous l'icone (CFBundleDisplayName). Sans appel : le nom du projet."""
+    if _currentProject:
+        _currentProject.iosDisplayName = str(name or "").strip()
+
+def iosinfoplist(keys: Dict[str, Any]) -> None:
+    """(16/12/2026) Ajoute des cles a l'Info.plist (elles passent devant celles de Jenga). Cumulatif.
+
+    Exemple, les textes d'autorisation, sans lesquels iOS FERME l'application au premier usage :
+        iosinfoplist({"NSCameraUsageDescription": "Prendre la photo de ton joueur.",
+                      "NSPhotoLibraryUsageDescription": "Choisir la photo de ton joueur."})"""
+    if not _currentProject:
+        return
+    if not isinstance(keys, dict):
+        raise ValueError("iosinfoplist() attend un dictionnaire {cle: valeur}")
+    _currentProject.iosInfoPlist.update(keys)
+
 def iosresources(patterns: List[str]) -> None:
-    """Définit les ressources à copier dans le bundle iOS."""
+    """Définit les ressources à copier dans le bundle iOS.
+
+    (16/12/2026) Cette liste etait rangee et jamais lue par le constructeur. Un DOSSIER est copie entier sous son nom
+    (« .../assets » donne « App.app/assets/ ») ; un fichier, a la racine du bundle ; un motif (*), chaque fichier trouve.
+    Une ressource introuvable arrete la construction : une application sans ses donnees s'ouvre sur du vide."""
     if _currentProject:
         if not hasattr(_currentProject, 'iosResources'):
             _currentProject.iosResources = []
@@ -4817,6 +4861,7 @@ __all__ = [
     'appurl',
     'iosbundleid', 'iosversion', 'iosminsdk', 'tvosminsdk', 'watchosminsdk', 'ipadosminsdk', 'visionosminsdk',
     'iossigningidentity', 'iosentitlements', 'iosappicon', 'iosbuildnumber',
+    'iosorientations', 'iosdisplayname', 'iosinfoplist', 'iosresources',
     'iosbuildsystem', 'iosdistributiontype', 'iosteamid', 'iosprovisioningprofile',
     # Cross-platform app icon API (voir Core/IconConverter.py)
     'appicon', 'androidappicon', 'windowsicon', 'macosicon', 'webfavicon',
@@ -4974,6 +5019,7 @@ _PROJECT_ONLY_WORDS = (
     "signingidentity", "signingtimestampurl", "signinggpgkey", "signingentitlements",
     "signingrequireadmin", "installeroption", "networkenabled", "networkusagedescription",
     "bonjourservices", "iosallowarbitraryloads", "iosbuildnumber", "iosteamid",
+    "iosorientations", "iosdisplayname", "iosinfoplist", "iosresources",
     "iosprovisioningprofile", "tvosminsdk", "watchosminsdk", "ipadosminsdk",
     "visionosminsdk", "harmonyminsdk", "harmonybundlename", "harmonyversioncode",
     "harmonyversionname", "harmonytargetapi", "harmonysign", "harmonycertfile",
