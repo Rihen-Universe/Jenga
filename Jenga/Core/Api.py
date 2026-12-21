@@ -394,6 +394,7 @@ class Project:
     androidFeatures: Dict[str, bool] = field(default_factory=dict)
     androidNativeActivity: bool = True
     androidAllowRotation: bool = True
+    androidPredictiveBack: Optional[bool] = None  # androidpredictiveback() ; None : voir Builders/Android.py
     androidStl: str = ""  # "c++_static" | "c++_shared" | "" (auto)
     androidScreenOrientation: str = ""
     ndkVersion: str = ""
@@ -2375,6 +2376,22 @@ def harmonyorientation(mode: str = "auto_rotation") -> None:
     if _currentProject:
         _currentProject.harmonyOrientation = mode
 
+
+def androidpredictiveback(enable: bool = True) -> None:
+    """Le retour « prédictif » d'Android (android:enableOnBackInvokedCallback du manifeste).
+
+    À partir du targetSdk 36, sur un appareil Android 16, le système l'active d'office et n'envoie PLUS la touche
+    KEYCODE_BACK : une application native (NativeActivity), qui lit le retour dans sa file d'entrées, ne le reçoit
+    jamais, et le geste ferme l'application (developer.android.com/about/versions/16/behavior-changes-16).
+
+      - sans appel : une activité native dont le targetSdk est 36 ou plus écrit « false » (elle reçoit la touche comme
+        avant) ; sinon rien n'est écrit ;
+      - androidpredictiveback(False) : toujours « false » ; androidpredictiveback(True) : « true », pour une activité
+        Java qui pose elle-même un OnBackInvokedCallback.
+    L'attribut est connu des plateformes 33 et suivantes (androidcompilesdk).
+    """
+    if _currentProject:
+        _currentProject.androidPredictiveBack = bool(enable)
 
 def androidlargeheap(enable: bool = True) -> None:
     """Active android:largeHeap dans le manifeste : demande un heap Java/ART
@@ -4805,7 +4822,7 @@ __all__ = [
     'androidminsdk', 'androidtargetsdk', 'androidcompilesdk',
     'androidabis', 'androidproguard', 'androidproguardrules',
     'androidassets', 'androidisgame', 'androidpermissions', 'androidfeatures', 'androidnativeactivity',
-    'androidstl', 'androidallowrotation', 'androidlargeheap', 'androidscreenorientation',
+    'androidstl', 'androidallowrotation', 'androidpredictiveback', 'androidlargeheap', 'androidscreenorientation',
     'androidjavafiles', 'androidjavalibs', 'androidactivityclass',
     'ndkversion', 'androidsign', 'androidkeystore', 'androidkeystorepass', 'androidkeyalias',
     'emscriptenshellfile', 'emscriptenfullscreenshell', 'emscriptencanvasid', 'emscripteninitialmemory',
@@ -4958,7 +4975,7 @@ _PROJECT_ONLY_WORDS = (
     "androidversionname", "androidminsdk", "androidtargetsdk", "androidcompilesdk",
     "androidabis", "androidproguard", "androidproguardrules", "androidassets",
     "androidisgame", "androidpermissions", "androidfeatures", "androidstl", "androidnativeactivity",
-    "androidallowrotation", "androidlargeheap", "ndkversion", "androidsign",
+    "androidallowrotation", "androidpredictiveback", "androidlargeheap", "ndkversion", "androidsign",
     "androidkeystore", "androidkeystorepass", "androidkeyalias", "androidjavafiles",
     "androidjavalibs", "androidactivityclass", "emscriptenshellfile", "emscriptencanvasid",
     "emscripteninitialmemory", "emscriptenstacksize", "emscriptenexportname",

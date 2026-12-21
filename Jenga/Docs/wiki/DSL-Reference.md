@@ -196,7 +196,7 @@ Sous Windows, chaque compilateur installé a aussi une chaîne à son nom (`msys
 `androidtargetsdk` · `androidcompilesdk` · `androidabis` · `androidproguard` ·
 `androidproguardrules` · `androidassets` · `androidisgame` ·
 `androidpermissions` · `androidfeatures` · `androidstl` · `androidnativeactivity` ·
-`androidallowrotation` · `androidlargeheap` · `androidscreenorientation` · `ndkversion` ·
+`androidallowrotation` · `androidpredictiveback` · `androidlargeheap` · `androidscreenorientation` · `ndkversion` ·
 `androidsign` · `androidkeystore` · `androidkeystorepass` · `androidkeyalias` ·
 `androidjavafiles` · `androidjavalibs`.
 
@@ -204,6 +204,10 @@ Sous Windows, chaque compilateur installé a aussi une chaîne à son nom (`msys
 l'application se sert, et s'il est obligatoire. La permission `CAMERA` rend à elle seule obligatoires
 `android.hardware.camera` et `android.hardware.camera.autofocus` : sans cette ligne, Google Play ne propose pas
 l'application aux appareils sans appareil photo. Une liste de noms les déclare tous obligatoires.
+
+Au `androidtargetsdk(36)`, Android 16 n'envoie plus la touche retour (`KEYCODE_BACK`) à l'application : une activité native écrit
+donc d'office `android:enableOnBackInvokedCallback="false"`, et reçoit la touche comme avant. `androidpredictiveback(True)` choisit
+le retour prédictif (l'activité Java pose alors son `OnBackInvokedCallback`) ; `androidpredictiveback(False)` l'écarte toujours.
 
 ### Signature des applications de bureau
 

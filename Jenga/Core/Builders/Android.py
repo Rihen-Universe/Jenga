@@ -2224,6 +2224,16 @@ class AndroidBuilder(Builder):
                 "keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             )
 
+            # (21/12/2026, lot/android-retour) LE RETOUR DU TÉLÉPHONE : au targetSdk 36, Android 16 n'envoie plus
+            # KEYCODE_BACK, sauf refus écrit. Une activité native lit la touche dans sa file d'entrées : sans ce refus,
+            # le retour ferme le jeu. androidpredictiveback() décide autrement. Sous 36, rien n'est écrit : le manifeste
+            # d'avant, à l'octet. Contre-épreuve : JENGA_MUTATION=android-retour-muet.
+            retour = getattr(project, "androidPredictiveBack", None)
+            if retour is None and int(project.androidTargetSdk or 33) >= 36:
+                retour = False
+            if retour is not None and os.environ.get("JENGA_MUTATION", "") != "android-retour-muet":
+                activity.set(f"{{{android_ns}}}enableOnBackInvokedCallback", "true" if retour else "false")
+
             # Orientation policy:
             # - androidscreenorientation("...") force une valeur exacte.
             # - sinon androidallowrotation(False) verrouille en portrait.
