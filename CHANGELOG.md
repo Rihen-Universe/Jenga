@@ -60,6 +60,11 @@ Les kits des cours (« il y a encore des défauts sur les kits », Rodolf, 11/12
 - **Bancs** (dossier `Tests\agents_14-10\kits_correctifs_1\` du coordinateur) : banc_sources_doublon,
   banc_argument_vide (contre-épreuve `JENGA_MUTATION=arguments-vides`), banc_kit_doublon, banc_module_inconnu
   (rouges avec le Jenga d'avant), banc_ordre_stable (8 graines de hachage : 1 ordre ; mutation : 8 ordres).
+- **`.jenga-typings` versionné** (`Core/IDEConfigurator.py`, `MigrateLegacyTypings`) : la migration vers
+  `.jenga/typings` ne déplace plus que ce que git ne suit pas. Elle déplaçait aussi les fichiers versionnés
+  (`.jenga-typings/jengaconfig.py` et `.pyi` de Nkentseu), qui paraissaient alors supprimés dans le dépôt après un
+  `jenga build` ou un `jenga docs api`. Banc : `tests/test_dossier_jenga.py::test_migration_garde_les_fichiers_suivis_par_git`
+  (un fichier suivi reste, intact, `git status` vide ; un fichier non suivi part) ; rouge avec le Jenga d'avant.
 
 ## v2.12.1 (2026-12-11)
 

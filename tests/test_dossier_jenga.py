@@ -94,6 +94,42 @@ def test_migration_jenga_typings(tmp_path):
     assert MigrateLegacyTypings(tmp_path) is False
 
 
+def test_migration_garde_les_fichiers_suivis_par_git(tmp_path):
+    """(26/12/2026) Un fichier de .jenga-typings que git SUIT reste en place (le
+    deplacer le faisait paraitre supprime dans le depot) ; un fichier non suivi
+    part toujours vers .jenga/typings."""
+    import shutil
+    if shutil.which("git") is None:
+        pytest.skip("git absent")
+    from Jenga.Core.IDEConfigurator import MigrateLegacyTypings
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=banc", "-c", "user.email=banc@local",
+                               *args], capture_output=True, text=True, check=True).stdout
+
+    old = tmp_path / ".jenga-typings"
+    (old / "sous").mkdir(parents=True)
+    (old / "jengaconfig.py").write_text("# suivi\n", encoding="utf-8")
+    (old / "sous" / "a.pyi").write_text("b: int\n", encoding="utf-8")
+    git("init", "-q")
+    git("add", ".jenga-typings")
+    git("commit", "-q", "-m", "typings suivis")
+    (old / "perso.pyi").write_text("c: str\n", encoding="utf-8")
+    new = tmp_path / ".jenga" / "typings"
+
+    assert MigrateLegacyTypings(tmp_path) is True
+    # les fichiers suivis restent, intacts : git ne voit ni suppression ni modification
+    assert (old / "jengaconfig.py").read_text(encoding="utf-8") == "# suivi\n"
+    assert (old / "sous" / "a.pyi").read_text(encoding="utf-8") == "b: int\n"
+    assert git("status", "--porcelain", "--", ".jenga-typings") == ""
+    # le fichier non suivi est deplace
+    assert (new / "perso.pyi").read_text(encoding="utf-8") == "c: str\n"
+    assert not (old / "perso.pyi").exists()
+    assert not (new / "jengaconfig.py").exists()
+    # un second passage ne deplace plus rien
+    assert MigrateLegacyTypings(tmp_path) is False
+
+
 def test_pyright_pointe_vers_jenga_typings():
     from Jenga.Core import IDEConfigurator as I
     assert I._STUB_DIR_NAME == ".jenga/typings"

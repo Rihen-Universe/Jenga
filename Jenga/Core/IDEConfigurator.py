@@ -330,11 +330,35 @@ def _RenderConfigStub(symbols: Dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _GitTrackedNames(root: Path, folder: str) -> set:
+    """
+    Noms (premier niveau sous `folder`) des elements que git SUIT dans le depot
+    qui contient `root`. Ensemble vide hors d'un depot ou sans git.
+    """
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", folder],
+                             capture_output=True, timeout=30)
+    except Exception:
+        return set()
+    if out.returncode != 0:
+        return set()
+    names = set()
+    prefix = folder.rstrip("/") + "/"
+    for raw in out.stdout.split(b"\0"):
+        path = raw.decode("utf-8", errors="replace").replace("\\", "/")
+        if path.startswith(prefix):
+            names.add(path[len(prefix):].split("/", 1)[0])
+    return names
+
+
 def MigrateLegacyTypings(workspace_root: Path) -> bool:
     """
     Deplace une fois l'ancien <workspace>/.jenga-typings/ vers .jenga/typings.
     Sans perte : un element deja present a la destination n'est pas ecrase (il
     reste dans l'ancien dossier) ; l'ancien dossier n'est retire que vide.
+    Un element que git SUIT reste en place (26/12/2026) : le deplacer le faisait
+    paraitre supprime dans le depot (deux fichiers versionnes de Nkentseu).
     Retourne True si quelque chose a ete deplace.
     """
     import shutil
@@ -345,8 +369,11 @@ def MigrateLegacyTypings(workspace_root: Path) -> bool:
     new = root / _STUB_DIR_NAME
     moved = False
     try:
+        tracked = _GitTrackedNames(root, _LEGACY_STUB_DIR_NAME)
         new.mkdir(parents=True, exist_ok=True)
         for item in list(old.iterdir()):
+            if item.name in tracked:
+                continue
             target = new / item.name
             if target.exists():
                 continue
