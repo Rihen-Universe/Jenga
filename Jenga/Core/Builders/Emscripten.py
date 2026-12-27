@@ -272,7 +272,7 @@ echo ================================================
 echo  {proj_name} — WASM Runner
 echo ================================================
 echo.
-echo  Server: http://localhost:!PORT!/{html_name}
+echo  Server: http://127.0.0.1:!PORT!/{html_name}
 echo  CTRL+C to stop.
 echo.
 
@@ -292,14 +292,14 @@ if not exist "{html_name}" (
 )
 
 :: Lancer le navigateur après un délai (1 seconde)
-start /B "" cmd /c "timeout /t 1 /nobreak >nul & start \"\" \"http://localhost:!PORT!/{html_name}\""
+start /B "" cmd /c "timeout /t 1 /nobreak >nul & start \"\" \"http://127.0.0.1:!PORT!/{html_name}\""
 
 :: Démarrer le serveur HTTP
-python -m http.server !PORT!
+python -m http.server !PORT! --bind 127.0.0.1
 if errorlevel 1 (
-    py -m http.server !PORT!
+    py -m http.server !PORT! --bind 127.0.0.1
     if errorlevel 1 (
-        python3 -m http.server !PORT!
+        python3 -m http.server !PORT! --bind 127.0.0.1
         if errorlevel 1 (
             echo Erreur : impossible de démarrer le serveur HTTP.
             pause
@@ -325,7 +325,7 @@ echo "================================================"
 echo " {proj_name} — WASM Runner"
 echo "================================================"
 echo ""
-echo " Server: http://localhost:$PORT/{html_name}"
+echo " Server: http://127.0.0.1:$PORT/{html_name}"
 echo " CTRL+C to stop."
 echo ""
 
@@ -339,13 +339,13 @@ if [ ! -f "{html_name}" ]; then
 fi
 
 # Lancer le navigateur après un délai
-( sleep 1; xdg-open "http://localhost:$PORT/{html_name}" 2>/dev/null || open "http://localhost:$PORT/{html_name}" 2>/dev/null ) &
+( sleep 1; xdg-open "http://127.0.0.1:$PORT/{html_name}" 2>/dev/null || open "http://127.0.0.1:$PORT/{html_name}" 2>/dev/null ) &
 
 # Démarrer le serveur HTTP
 if command -v python3 &>/dev/null; then
-    python3 -m http.server "$PORT"
+    python3 -m http.server "$PORT" --bind 127.0.0.1
 elif command -v python &>/dev/null; then
-    python -m http.server "$PORT"
+    python -m http.server "$PORT" --bind 127.0.0.1
 else
     echo "Erreur : Python introuvable."
     exit 1
