@@ -48,6 +48,7 @@ from .Core.Api import (
     ndkversion, androidsign, androidkeystore, androidkeystorepass, androidkeyalias, androidjavafiles, androidjavalibs, androidactivityclass, androidmaven, androidmavenrepos, androidmetadata,
     iosbundleid, iosversion, iosminsdk, iosminsdk, tvosminsdk, watchosminsdk, ipadosminsdk, visionosminsdk,
     iossigningidentity, iosentitlements, iosappicon, iosbuildnumber,
+    iosorientations, iosdisplayname, iosinfoplist, iosresources,
     iosbuildsystem, iosdistributiontype, iosteamid, iosprovisioningprofile,
     # Cross-platform app icon API
     appicon, androidappicon, windowsicon, macosicon, webfavicon,
@@ -113,6 +114,7 @@ __all__ = [
     'ndkversion', 'androidsign', 'androidkeystore', 'androidkeystorepass', 'androidkeyalias',
     'iosbundleid', 'iosversion', 'iosminsdk', 'iosminsdk', 'tvosminsdk', 'watchosminsdk', 'ipadosminsdk', 'visionosminsdk',
     'iossigningidentity', 'iosentitlements', 'iosappicon', 'iosbuildnumber',
+    'iosorientations', 'iosdisplayname', 'iosinfoplist', 'iosresources',
     'iosbuildsystem', 'iosdistributiontype', 'iosteamid', 'iosprovisioningprofile',
     # Cross-platform app icon API (voir Core/IconConverter.py)
     'appicon', 'androidappicon', 'windowsicon', 'macosicon', 'webfavicon',
