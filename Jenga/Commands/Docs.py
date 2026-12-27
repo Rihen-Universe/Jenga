@@ -8,6 +8,7 @@ Format supportés : markdown, html, pdf, all.
 """
 
 import argparse
+import os
 import sys
 import re
 import io
@@ -1643,6 +1644,27 @@ Formats supportés:
         extract_parser.add_argument('--exclude-dirs', nargs='+', help='Répertoires à exclure (ex: tests, vendor)')
         extract_parser.add_argument('--verbose', action='store_true', help='Affichage détaillé')
         
+        # --- Api (25/11/2026) : la référence lue par clang, écrite dans api.json, rendue en Markdown ---
+        api_parser = subparsers.add_parser('api', help="Référence d'API lue par clang : api.json et pages Markdown")
+        api_parser.add_argument('--project', required=True, help='Projet à documenter (nom du .jenga)')
+        api_parser.add_argument('--output', default='docs/api', help='Dossier de sortie (défaut: docs/api/<projet>)')
+        api_parser.add_argument('--etiquette', help="Étiquette git à lire (la doc d'une version publiée), au lieu de l'arbre de travail")
+        api_parser.add_argument('--entete', action='append', help='Motif des en-têtes à lire (ex: *NkVector.h) ; répétable')
+        api_parser.add_argument('--clang', help='Chemin de clang++ (défaut: JENGA_DOCS_CLANG, le PATH, puis msys2)')
+        api_parser.add_argument('--format', choices=['json', 'markdown', 'tous'], default='tous', help='Sortie (défaut: tous)')
+        api_parser.add_argument('--seuil', type=float, default=None, help='Couverture minimale en %% : en dessous, code 1')
+
+        # --- Graphe (25/11/2026) : les dépendances de chaque projet, lues dans les .jenga ---
+        gr_parser = subparsers.add_parser('graphe', help="Écrire les dépendances des projets (lues dans les .jenga) en JSON")
+        gr_parser.add_argument('--output', default='docs/graphe.json', help='Fichier de sortie')
+
+        # --- Exemples (25/11/2026) : lancer les exemples construits, comparer leur sortie à l'attendu ---
+        ex_parser = subparsers.add_parser('exemples', help="Lancer les exemples de la doc et comparer leur sortie à <nom>.attendu")
+        ex_parser.add_argument('--dossier', default='Docs/exemples', help='Dossier des exemples <Couche>/<Module>/<nom>.cpp')
+        ex_parser.add_argument('--prefixe', default='NkDocEx_', help='Préfixe des projets Jenga des exemples')
+        ex_parser.add_argument('--config', default='Debug', help='Configuration construite (défaut: Debug)')
+        ex_parser.add_argument('--output', default='docs/exemples.json', help='Fichier de résultats')
+
         # --- Stats ---
         stats_parser = subparsers.add_parser('stats', help='Afficher les statistiques de documentation')
         stats_parser.add_argument('--project', help='Projet spécifique')
@@ -1671,6 +1693,12 @@ Formats supportés:
         
         if parsed.subcommand == 'extract':
             return DocsCommand._cmd_extract(parsed)
+        elif parsed.subcommand == 'api':
+            return DocsCommand._cmd_api(parsed)
+        elif parsed.subcommand == 'exemples':
+            return DocsCommand._cmd_exemples(parsed)
+        elif parsed.subcommand == 'graphe':
+            return DocsCommand._cmd_graphe(parsed)
         elif parsed.subcommand == 'stats':
             return DocsCommand._cmd_stats(parsed)
         elif parsed.subcommand == 'list':
@@ -1688,6 +1716,12 @@ Formats supportés:
     # -----------------------------------------------------------------------
 
     @staticmethod
+    def _sans_workspace():
+        """Ce que rend _load_workspace sans workspace : None, que chaque sous-commande teste avant de s'en servir.
+        Contre-épreuve (tests/test_docs_api.py) : JENGA_MUTATION=docs-sans-workspace-plante rend 1, comme avant."""
+        return 1 if os.environ.get("JENGA_MUTATION", "") == "docs-sans-workspace-plante" else None
+
+    @staticmethod
     def _load_workspace(parsed):
         """Charge le workspace courant."""
         # Déterminer le répertoire de travail (workspace root)
@@ -1695,13 +1729,14 @@ Formats supportés:
         if parsed.jenga_file:
             entry_file = Path(parsed.jenga_file).resolve()
             if not entry_file.exists():
-                Colored.PrintError(f"Jenga file not found: {entry_file}")
-                return 1
+                Colored.PrintError(f"Fichier .jenga introuvable : {entry_file}")
+                return DocsCommand._sans_workspace()
         else:
             entry_file = FileSystem.FindWorkspaceEntry(workspace_root)
             if not entry_file:
-                Colored.PrintError("No .jenga workspace file found.")
-                return 1
+                Colored.PrintError("Aucun fichier .jenga dans ce dossier ni au-dessus : lancer la commande "
+                                   "dans un workspace, ou donner --jenga-file <fichier>.")
+                return DocsCommand._sans_workspace()
         workspace_root = entry_file.parent
         loader = Loader()
         workspace = loader.LoadWorkspace(str(entry_file))
@@ -1833,6 +1868,159 @@ Formats supportés:
             Display.Warning(f"⊘ Ignorés: {stats['skipped']}")
         print()
         Display.Info(f"📂 {output}/")
+
+    @staticmethod
+    def _cmd_api(args):
+        """jenga docs api : clang lit les en-têtes du projet (ou ceux d'une étiquette), écrit api.json et la
+        jumelle Markdown. Code 1 si clang manque, si un en-tête ne se lit pas, ou si la couverture passe sous --seuil."""
+        import fnmatch
+        import json
+        import subprocess
+        import tempfile
+        from . import DocsApi
+
+        workspace = DocsCommand._load_workspace(args)
+        if not workspace:
+            Display.Error("Aucun workspace trouvé")
+            return 1
+        if args.project not in workspace.projects:
+            Display.Error(f"Projet introuvable: {args.project}")
+            return 1
+        clang = DocsApi.TrouverClang(args.clang)
+        if not clang:
+            Display.Error("clang++ introuvable (option --clang, variable JENGA_DOCS_CLANG ou PATH)")
+            return 1
+        ws = Path(workspace.location).resolve()
+        projet = workspace.projects[args.project]
+        loc = Path(projet.location)
+        if not loc.is_absolute():
+            loc = ws / loc
+        rel_projet = loc.resolve().relative_to(ws).as_posix()
+
+        tmp = None
+        racine = ws
+        source = {"projet": args.project, "racine": rel_projet, "etiquette": None, "commit": None}
+        try:
+            # Contre-épreuve (tests/test_docs_api.py) : JENGA_MUTATION=docs-api-etiquette-ignoree lit l'arbre de travail.
+            if args.etiquette and os.environ.get("JENGA_MUTATION", "") != "docs-api-etiquette-ignoree":
+                # la documentation d'une version se lit à SON étiquette, pas dans l'arbre de travail
+                tmp = tempfile.TemporaryDirectory(prefix="jenga_docs_etq_")
+                racine = Path(tmp.name)
+                rels = sorted({d.parent.relative_to(ws).as_posix()
+                               for d in DocsApi.DossiersInclusion(workspace, args.project, ws)})
+                commit = DocsApi.ExtraireEtiquette(ws, args.etiquette, rels, racine)
+                source["etiquette"] = args.etiquette
+                source["commit"] = commit
+            else:
+                try:
+                    r = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], capture_output=True, text=True)
+                    source["commit"] = r.stdout.strip() or None
+                except Exception:
+                    pass
+            dossiers = DocsApi.DossiersInclusion(workspace, args.project, racine)
+            base = racine / rel_projet
+            entetes = []
+            for sous in ("src", "include"):
+                d = base / sous
+                if d.is_dir():
+                    for h in sorted(d.rglob("*")):
+                        if h.suffix.lower() in (".h", ".hpp", ".hh", ".hxx") and h.is_file():
+                            entetes.append(h)
+            if args.entete:
+                entetes = [h for h in entetes
+                           if any(fnmatch.fnmatch(h.relative_to(base).as_posix(), m) for m in args.entete)]
+            if not entetes:
+                Display.Error("Aucun en-tête à lire")
+                return 1
+            Display.Info(f"📚 {args.project} : {len(entetes)} en-tête(s), {DocsApi.VersionClang(clang)}")
+            sortie = ws / args.output / args.project
+            sortie.mkdir(parents=True, exist_ok=True)
+            journal = sortie / "clang.journal"
+            if journal.exists():
+                journal.unlink()
+            api = DocsApi.Extraire(entetes, base, dossiers, clang, journal=journal)
+            api["projet"] = args.project
+            api["source"] = source
+            api["outil"] = {"extracteur": DocsApi.VersionClang(clang), "jenga": "docs api"}
+            if args.format in ("json", "tous"):
+                (sortie / "api.json").write_text(json.dumps(api, ensure_ascii=False, indent=1), encoding="utf-8")
+            if args.format in ("markdown", "tous"):
+                DocsApi.RendreMarkdown(api, sortie / "markdown")
+            cv = api["verification"]["couverture"]
+            Display.Success(f"  ✓ {len(api['symboles'])} symboles ; couverture {cv['documentes']}/{cv['total']}"
+                            f" ({cv['pourcent']} %)")
+            for p in (api["problemes"] + api["verification"]["problemes"])[:20]:
+                Display.Warning(f"  {p}")
+            if any("clang a échoué" in p for p in api["problemes"]):
+                Display.Error(f"  ✗ clang n'a pas lu tous les en-têtes (voir {journal})")
+                return 1
+            # Contre-épreuve (tests/test_docs_api.py) : JENGA_MUTATION=docs-api-seuil-ignore n'applique pas le seuil.
+            if os.environ.get("JENGA_MUTATION", "") != "docs-api-seuil-ignore" \
+                    and args.seuil is not None and cv["pourcent"] < args.seuil:
+                Display.Error(f"  ✗ couverture {cv['pourcent']} % sous le seuil {args.seuil} %")
+                return 1
+            return 0
+        finally:
+            if tmp is not None:
+                tmp.cleanup()
+
+    @staticmethod
+    def _cmd_graphe(args):
+        """jenga docs graphe : chaque projet du workspace, son dossier, son type et ses dépendances directes
+        (dependsOn, tel que le .jenga le déclare). Le générateur du site en tire les deux sens et le graphe des couches."""
+        import json
+        workspace = DocsCommand._load_workspace(args)
+        if not workspace:
+            Display.Error("Aucun workspace trouvé")
+            return 1
+        ws = Path(workspace.location).resolve()
+        projets = {}
+        for nom, p in workspace.projects.items():
+            loc = Path(p.location)
+            if not loc.is_absolute():
+                loc = ws / loc
+            try:
+                rel = loc.resolve().relative_to(ws).as_posix()
+            except ValueError:
+                rel = None
+            kind = getattr(p, "kind", None)
+            projets[nom] = {"dossier": rel, "type": getattr(kind, "name", str(kind)) if kind is not None else "",
+                            "depend_de": sorted(set(getattr(p, "dependsOn", []) or []))}
+            # Contre-épreuve (tests/test_docs_api.py) : les dépendances perdues.
+            if os.environ.get("JENGA_MUTATION", "") == "docs-graphe-sans-dependances":
+                projets[nom]["depend_de"] = []
+        sortie = ws / args.output
+        sortie.parent.mkdir(parents=True, exist_ok=True)
+        sortie.write_text(json.dumps({"schema": "nkentseu-graphe/1", "projets": projets}, ensure_ascii=False, indent=1),
+                          encoding="utf-8")
+        Display.Success(f"  ✓ {len(projets)} projets ; {sortie}")
+        return 0
+
+    @staticmethod
+    def _cmd_exemples(args):
+        """jenga docs exemples : chaque exemple construit est lancé depuis la racine, sa sortie comparée."""
+        from . import DocsExemples
+        racine = Path.cwd()
+        if args.jenga_file:
+            racine = Path(args.jenga_file).resolve().parent
+        else:
+            entree = FileSystem.FindWorkspaceEntry(racine)
+            if entree:
+                racine = Path(entree).parent
+        dossier = (racine / args.dossier).resolve()
+        if not dossier.is_dir():
+            Display.Error(f"Dossier d'exemples introuvable : {dossier}")
+            return 1
+        res = DocsExemples.Lancer(racine, dossier, args.prefixe, args.config)
+        sortie = racine / args.output
+        DocsExemples.Ecrire(res, sortie)
+        for r in res["exemples"]:
+            if r["statut"] == "ok":
+                Display.Success(f"  ✓ {r['module']}/{r['nom']} : compilé et exécuté, sortie conforme")
+            else:
+                Display.Error(f"  ✗ {r['module']}/{r['nom']} : {r['raison']}")
+        Display.Info(f"{res['ok']}/{res['total']} exemple(s) ; résultats : {sortie}")
+        return 0 if res["total"] > 0 and res["ok"] == res["total"] else 1
 
     @staticmethod
     def _cmd_stats(args):
