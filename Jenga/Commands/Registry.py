@@ -56,6 +56,7 @@ DESCRIPTIONS: Dict[str, str] = {
     "profile":       "Lance un profilage de performance",
     "bench":         "Exécute des benchmarks",
     "docs":          "Génère la documentation du projet",
+    "reflet":        "Réflexion sans macro d'un en-tête C++ (NKReflection, NKECS, référence)",
     "config":        "Lit et écrit la configuration de Jenga",
     "ide-setup":     "Prépare l'éditeur (complétion, typings)",
     "compile-flags": "Écrit .jenga/compileflags.jcdb (diagnostics de NKCode) ; compile_commands.json : jenga gen --compile-commands",
@@ -70,7 +71,7 @@ ORDRE: List[str] = [
     "build", "run", "gdb", "debug", "test", "clean", "rebuild", "watch", "info",
     "gen", "workspace", "project", "file", "examples", "install", "kit",
     "keygen", "sign", "package", "deploy", "publish", "profile", "bench",
-    "docs", "config", "ide-setup", "ide", "compile-flags", "help",
+    "docs", "reflet", "config", "ide-setup", "ide", "compile-flags", "help",
 ]
 
 

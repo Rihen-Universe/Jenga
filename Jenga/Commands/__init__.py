@@ -36,6 +36,7 @@ from .Examples import ExamplesCommand
 from .IdeSetup import IdeSetupCommand
 from .CompileFlags import CompileFlagsCommand
 from .Kit import KitCommand
+from .Reflet import RefletCommand  # (25/11/2026, scripts-2) réflexion sans macro
 
 # Enregistrement des commandes
 COMMANDS.update({
@@ -70,6 +71,7 @@ COMMANDS.update({
     'examples': ExamplesCommand,
     'ide-setup': IdeSetupCommand,
     'ide': IdeSetupCommand,         # alias court
+    'reflet': RefletCommand,      # (25/11/2026) réflexion sans macro d'un en-tête C++
     'help': HelpCommand,
 })
 
@@ -100,5 +102,5 @@ __all__ = [
     'KeygenCommand', 'SignCommand', 'DocsCommand', 'HelpCommand',
     'PackageCommand', 'DeployCommand', 'PublishCommand',
     'ProfileCommand', 'BenchCommand', 'ConfigCommand', 'ExamplesCommand',
-    'IdeSetupCommand', 'KitCommand',
+    'IdeSetupCommand', 'KitCommand', 'RefletCommand',
 ]
